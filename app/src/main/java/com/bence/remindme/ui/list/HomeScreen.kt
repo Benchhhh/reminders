@@ -1,49 +1,68 @@
 package com.bence.remindme.ui.list
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.ui.RemindersViewModel
 import com.bence.remindme.ui.SpeedDialFab
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
- * Home tab: collapsing "Today" app bar, the day's reminders (overdue folded in,
- * Apple-style) first, then the groups. Every row is its own tonal card with gaps.
- * Search is a persistent pill docked along the bottom, from the screen edge up to
- * the speed dial — tapping it focuses the field in place; no popup.
+ * Home tab. The day's reminders (overdue folded in, Apple-style) lead under a big
+ * scrolling "Today + date" title; groups follow. Every row is its own rounded card.
+ * The search pill is docked at the bottom edge-to-FAB; tapping it expands the pill
+ * across the full width (covering the speed dial, which scales away) and focuses the
+ * field in place — a tap anywhere outside pops it back. imePadding keeps the pill
+ * above the on-screen keyboard.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun HomeScreen(
     state: RemindersViewModel.UiState,
@@ -56,33 +75,74 @@ fun HomeScreen(
     onQuery: (String) -> Unit,
     onToggleCompleted: () -> Unit,
 ) {
+    var searchActive by rememberSaveable { mutableStateOf(false) }
     val searching = state.query.isNotBlank()
+    val motion = MaterialTheme.motionScheme
+    val searchFocus = remember { FocusRequester() }
+    LaunchedEffect(searchActive) { if (searchActive) searchFocus.requestFocus() }
+    val pillEnd by animateDpAsState(
+        if (searchActive) 16.dp else 132.dp, // 132 = Large FAB (96) + its margin (16) + gap (20)
+        motion.fastSpatialSpec(),
+        label = "searchPillEnd",
+    )
 
     Scaffold(
-        topBar = {
-            MediumTopAppBar(title = { Text("Today", style = MaterialTheme.typography.headlineLarge) })
+        floatingActionButton = {
+            AnimatedVisibility(
+                visible = !searchActive,
+                enter = scaleIn(motion.fastEffectsSpec()) + fadeIn(motion.fastEffectsSpec()),
+                exit = scaleOut(motion.fastEffectsSpec()) + fadeOut(motion.fastEffectsSpec()),
+            ) {
+                SpeedDialFab(onNewGroup = onNewGroup, onNewReminder = onAdd)
+            }
         },
-        floatingActionButton = { SpeedDialFab(onNewGroup = onNewGroup, onNewReminder = onAdd) },
     ) { padding ->
         val endOfToday = remember {
             LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
+        val dateLabel = remember {
+            LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+        }
 
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().imePadding()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,
-                    top = padding.calculateTopPadding() + 8.dp,
-                    // clear the bottom search pill + the speed dial
-                    bottom = padding.calculateBottomPadding() + 96.dp,
+                    top = padding.calculateTopPadding() + 12.dp,
+                    bottom = padding.calculateBottomPadding() + 96.dp, // clear pill + dial
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item {
+                    Row(
+                        modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            "Today",
+                            style = MaterialTheme.typography.displayLarge.copy(fontSize = 60.sp),
+                        )
+                        Text(
+                            dateLabel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 10.dp),
+                        )
+                    }
+                }
+
                 if (searching) {
                     if (state.upcoming.isEmpty()) {
-                        item { SubduedNote("Nothing matches “${state.query}”.", start = 8.dp) }
+                        item {
+                            SubduedNote(
+                                if (state.query.isBlank()) "Nothing to search through."
+                                else "Nothing matches “${state.query}”.",
+                                start = 8.dp,
+                            )
+                        }
                     }
                     items(state.upcoming, key = { "r-${it.id}" }) { r ->
                         ReminderRow(
@@ -142,16 +202,31 @@ fun HomeScreen(
                 }
             }
 
-            // Persistent search pill: edge-to-FAB, icon integrated, focus in place.
+            if (searchActive) {
+                // Tap anywhere outside the pill: end the search, pill pops back into
+                // place. The query survives, so the results stay readable/tappable.
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { searchActive = false },
+                        ),
+                )
+            }
             SearchPill(
                 query = state.query,
                 onQuery = onQuery,
+                active = searchActive,
+                onActivate = { searchActive = true },
+                focusRequester = searchFocus,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(
                         start = 16.dp,
-                        end = 132.dp, // Large FAB (96) + its margin (16) + gap (20)
+                        end = pillEnd,
                         bottom = padding.calculateBottomPadding() + 16.dp,
                     ),
             )
@@ -159,12 +234,22 @@ fun HomeScreen(
     }
 }
 
-/** M3 search bar as a tonal pill: leading search icon, inline field, clear action. */
+/**
+ * M3 search bar as a round tonal pill. Idle: icon + label, sized edge-to-FAB.
+ * Active: full-width field with focus and a clear action (caller animates the width).
+ */
 @Composable
-private fun SearchPill(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier) {
+private fun SearchPill(
+    query: String,
+    onQuery: (String) -> Unit,
+    active: Boolean,
+    onActivate: () -> Unit,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
     Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
+        modifier = modifier.clickable(enabled = !active, onClick = onActivate),
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 2.dp,
     ) {
@@ -178,32 +263,42 @@ private fun SearchPill(query: String, onQuery: (String) -> Unit, modifier: Modif
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            BasicTextField(
-                value = query,
-                onValueChange = onQuery,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    Box {
-                        if (query.isEmpty()) {
-                            Text(
-                                "Search",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+            if (active) {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    decorationBox = { inner ->
+                        Box {
+                            if (query.isEmpty()) {
+                                Text(
+                                    "Search",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            inner()
                         }
-                        inner()
+                    },
+                )
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQuery("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
                     }
-                },
-            )
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQuery("") }) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
                 }
+            } else {
+                Text(
+                    query.ifEmpty { "Search" },
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.data.ReminderList
 import com.bence.remindme.ui.ListDot
-import com.bence.remindme.ui.listColor
 import com.bence.remindme.ui.repeatSuffix
 
 /** Section label above a run of rows, Apple-Reminders style. */
@@ -58,7 +57,7 @@ fun ReminderRow(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
+        shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         ListItem(
@@ -99,15 +98,15 @@ fun ReminderRow(
 }
 
 /**
- * Compact group row, tinted with its own accent so groups read apart at a glance —
- * dot, name, count, chevron.
+ * Compact group row — same surface tone as the speed-dial chips so the home list
+ * and the + menu read as one family. Dot, name, count, chevron.
  */
 @Composable
 fun ListRow(list: ReminderList, count: Int, onClick: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = listColor(list.colorIndex).copy(alpha = 0.14f),
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
         ListItem(
             modifier = Modifier.clickable(onClick = onClick),
