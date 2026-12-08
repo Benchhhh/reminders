@@ -81,7 +81,7 @@ fun HomeScreen(
                 if (state.upcoming.isEmpty()) {
                     item { SubduedNote("Nothing matches “${state.query}”.") }
                 }
-                items(state.upcoming, key = { it.id }) { r ->
+                items(state.upcoming, key = { "r-${it.id}" }) { r ->
                     ReminderRow(
                         reminder = r,
                         listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
@@ -99,7 +99,7 @@ fun HomeScreen(
                 if (today.isEmpty()) {
                     item { SubduedNote("Nothing due today.") }
                 }
-                items(today, key = { it.id }) { r ->
+                items(today, key = { "r-${it.id}" }) { r ->
                     ReminderRow(
                         reminder = r,
                         listName = "",
@@ -110,7 +110,9 @@ fun HomeScreen(
                 }
 
                 item { SectionHeader("My Lists") }
-                items(state.lists, key = { it.id }) { l ->
+                // Namespaced keys: list ids and reminder ids share one key space per
+                // LazyColumn, and both start at 1 — "l-1" vs "r-1" keeps them apart.
+                items(state.lists, key = { "l-${it.id}" }) { l ->
                     ListRow(
                         list = l,
                         count = state.upcoming.count { it.listId == l.id },
@@ -125,7 +127,7 @@ fun HomeScreen(
                         }
                     }
                     if (state.showCompleted) {
-                        items(state.completed, key = { it.id }) { r ->
+                        items(state.completed, key = { "r-${it.id}" }) { r ->
                             ReminderRow(
                                 reminder = r,
                                 listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
