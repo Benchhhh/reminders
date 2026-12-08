@@ -87,7 +87,7 @@ class NextTriggerTest {
     @Test
     fun futureSnoozeBeatsRecurrence() {
         val now = at(2026, 11, 6, 20, 0)
-        val snooze = now + 10 * 60_000L
+        val snooze = now.plusMinutes(10).toInstant().toEpochMilli()
         val r = reminder(LocalDateTime.of(2025, 1, 1, 9, 0), RepeatPreset.DAILY, snoozedUntil = snooze)
         assertEquals(snooze, NextTrigger.compute(r, now))
     }

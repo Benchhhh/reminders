@@ -207,7 +207,7 @@ class RemindMeRepository(
         // Repainting a widget must never break a data mutation, so failures are swallowed.
         widgetScope.launch {
             try {
-                ReminderWidget().updateAll(context)
+                ReminderWidget.updateAll(context)
             } catch (_: Exception) {
             }
         }

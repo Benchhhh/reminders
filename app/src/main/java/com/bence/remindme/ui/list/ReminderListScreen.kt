@@ -4,10 +4,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Delete
@@ -153,13 +155,6 @@ private fun ReminderRow(
                 onCheckedChange = { if (!reminder.done) onComplete() },
             )
         },
-        headlineContent = {
-            Text(
-                text = reminder.title,
-                color = if (reminder.done) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
-                textDecoration = if (reminder.done) TextDecoration.LineThrough else null,
-            )
-        },
         overlineContent = {
             if (listName.isNotEmpty()) Text(listName, style = MaterialTheme.typography.labelSmall)
         },
@@ -179,7 +174,13 @@ private fun ReminderRow(
                 Icon(Icons.Rounded.Delete, contentDescription = "Delete")
             }
         },
-    )
+    ) {
+        Text(
+            text = reminder.title,
+            color = if (reminder.done) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+            textDecoration = if (reminder.done) TextDecoration.LineThrough else null,
+        )
+    }
 }
 
 @Composable
@@ -190,7 +191,7 @@ private fun ListFilterMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     IconButton(onClick = { expanded = true }) {
-        Icon(Icons.Rounded.List, contentDescription = "Filter by list")
+        Icon(Icons.AutoMirrored.Rounded.List, contentDescription = "Filter by list")
     }
     DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
         DropdownMenuItem(

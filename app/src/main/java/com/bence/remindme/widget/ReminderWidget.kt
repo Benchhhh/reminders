@@ -47,9 +47,9 @@ class ReminderWidget : GlanceAppWidget() {
                     style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 14.sp),
                 )
                 if (labels.isEmpty()) {
-                    Text("Nothing coming up", fontSize = 12.sp)
+                    Text("Nothing coming up", style = TextStyle(fontSize = 12.sp))
                 } else {
-                    labels.forEach { Text(it, maxLines = 1, fontSize = 12.sp) }
+                    labels.forEach { Text(it, maxLines = 1, style = TextStyle(fontSize = 12.sp)) }
                 }
             }
         }

@@ -28,7 +28,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
-import androidx.compose.material3.TimePickerDialog
+import androidx.compose.material3.VibrantTimePickerDialog
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -239,7 +239,8 @@ fun ReminderEditor(
             initialMinute = time.minute,
             is24Hour = true,
         )
-        TimePickerDialog(
+        // Expressive variant: vibrant dial, stable in material3 1.5.0 (no required title).
+        VibrantTimePickerDialog(
             onDismissRequest = { showTimePicker = false },
             confirmButton = {
                 TextButton(onClick = {
