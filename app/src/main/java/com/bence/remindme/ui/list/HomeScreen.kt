@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -96,7 +97,7 @@ fun HomeScreen(
                 SpeedDialFab(onNewGroup = onNewGroup, onNewReminder = onAdd)
             }
         },
-    ) { padding ->
+    ) { _ ->
         val endOfToday = remember {
             LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         }
@@ -104,14 +105,17 @@ fun HomeScreen(
             LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
         }
 
-        Box(Modifier.fillMaxSize().imePadding()) {
+        // safeDrawingPadding consumes status/nav bars first so imePadding adds only
+        // the keyboard height on top — without this the pill double-counts the nav
+        // bar and floats a bar's-height too high above the keyboard.
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,
-                    top = padding.calculateTopPadding() + 12.dp,
-                    bottom = padding.calculateBottomPadding() + 96.dp, // clear pill + dial
+                    top = 12.dp,
+                    bottom = 96.dp, // clear pill + dial
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -227,7 +231,7 @@ fun HomeScreen(
                     .padding(
                         start = 16.dp,
                         end = pillEnd,
-                        bottom = padding.calculateBottomPadding() + 16.dp,
+                        bottom = 16.dp, // Box already consumed the nav bar
                     ),
             )
         }
