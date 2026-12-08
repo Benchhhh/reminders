@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -68,48 +69,42 @@ fun ListDetailScreen(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 96.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item {
-                TonalCard {
-                    if (upcoming.isEmpty()) {
-                        Text(
-                            "Nothing in this group.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(16.dp),
-                        )
-                    }
-                    upcoming.forEach { r ->
-                        ReminderRow(
-                            reminder = r,
-                            listName = "",
-                            onComplete = { onComplete(r.id) },
-                            onEdit = { onEdit(r) },
-                            onDelete = { onDelete(r.id) },
-                        )
-                    }
+            if (upcoming.isEmpty()) {
+                item {
+                    Text(
+                        "Nothing in this group.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 16.dp, bottom = 4.dp, start = 8.dp),
+                    )
                 }
+            }
+            items(upcoming, key = { "r-${it.id}" }) { r ->
+                ReminderRow(
+                    reminder = r,
+                    listName = "",
+                    onComplete = { onComplete(r.id) },
+                    onEdit = { onEdit(r) },
+                    onDelete = { onDelete(r.id) },
+                )
             }
             if (completed.isNotEmpty()) {
                 item {
-                    TextButton(onClick = onToggleCompleted, modifier = Modifier.padding(top = 10.dp, start = 4.dp)) {
+                    TextButton(onClick = onToggleCompleted, modifier = Modifier.padding(top = 8.dp, start = 4.dp)) {
                         Text(if (state.showCompleted) "Hide completed" else "Completed (${completed.size})")
                     }
                 }
                 if (state.showCompleted) {
-                    item {
-                        TonalCard {
-                            completed.forEach { r ->
-                                ReminderRow(
-                                    reminder = r,
-                                    listName = "",
-                                    onComplete = {},
-                                    onEdit = { onEdit(r) },
-                                    onDelete = { onDelete(r.id) },
-                                )
-                            }
-                        }
+                    items(completed, key = { "r-${it.id}" }) { r ->
+                        ReminderRow(
+                            reminder = r,
+                            listName = "",
+                            onComplete = {},
+                            onEdit = { onEdit(r) },
+                            onDelete = { onDelete(r.id) },
+                        )
                     }
                 }
             }
