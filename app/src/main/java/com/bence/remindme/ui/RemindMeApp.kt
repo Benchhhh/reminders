@@ -14,6 +14,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -24,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
@@ -126,28 +130,46 @@ fun RemindMeApp(app: RemindMeApplication) {
             }
         }
 
-        // Editor slides up over the tab, sheet-style.
-        AnimatedVisibility(
-            visible = editorOpen,
-            label = "editor",
-            enter = slideInVertically(MaterialTheme.motionScheme.slowSpatialSpec<IntOffset>()) { it } +
-                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
-            exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()) { it } +
-                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
-        ) {
-            ReminderEditor(
-                original = editing,
-                presetListId = editorPresetListId,
-                lists = state.lists,
-                onDismiss = { editorOpen = false },
-                onSave = {
-                    vm.save(it)
-                    editorOpen = false
-                },
-                onCreateList = { name, colorIndex, onCreated ->
-                    vm.createList(name, colorIndex, onCreated)
-                },
-            )
+        // Editor: card sliding up over a dim scrim; tapping the scrim dismisses it.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            AnimatedVisibility(
+                visible = editorOpen,
+                label = "editor-scrim",
+                enter = fadeIn(motion.fastEffectsSpec()),
+                exit = fadeOut(motion.fastEffectsSpec()),
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { editorOpen = false },
+                        ),
+                )
+            }
+            AnimatedVisibility(
+                visible = editorOpen,
+                label = "editor",
+                enter = slideInVertically(motion.slowSpatialSpec<IntOffset>()) { it },
+                exit = slideOutVertically(motion.fastSpatialSpec<IntOffset>()) { it } +
+                    fadeOut(motion.fastEffectsSpec()),
+            ) {
+                ReminderEditor(
+                    original = editing,
+                    presetListId = editorPresetListId,
+                    lists = state.lists,
+                    onDismiss = { editorOpen = false },
+                    onSave = {
+                        vm.save(it)
+                        editorOpen = false
+                    },
+                    onCreateList = { name, colorIndex, onCreated ->
+                        vm.createList(name, colorIndex, onCreated)
+                    },
+                )
+            }
         }
 
         if (newGroupOpen) {

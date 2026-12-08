@@ -1,7 +1,9 @@
 package com.bence.remindme.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -9,11 +11,14 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
@@ -28,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
 
 /**
  * The add FAB that unfolds upward into two pill actions (new group / new reminder).
@@ -47,6 +54,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val motion = MaterialTheme.motionScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val morph by animateFloatAsState(
+        targetValue = if (open) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.32f, stiffness = Spring.StiffnessMediumLow),
+        label = "fab-shape-morph",
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.45f),
+        label = "fab-press-scale",
+    )
 
     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         AnimatedVisibility(
@@ -77,10 +96,21 @@ fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit) {
                 onNewReminder()
             }
         }
-        LargeFloatingActionButton(onClick = { open = !open }) {
+        LargeFloatingActionButton(
+            onClick = { open = !open },
+            modifier = Modifier.graphicsLayer {
+                val s = pressScale * (1f + 0.07f * morph)
+                scaleX = s
+                scaleY = s
+            },
+            // Shape morph: soft squircle at rest → full circle when the dial is open,
+            // on a bouncy spring; pressing the FAB squashes it slightly.
+            shape = RoundedCornerShape(percent = (28 + 22 * morph).roundToInt().coerceIn(20, 50)),
+            interactionSource = interactionSource,
+        ) {
             val rotation by animateFloatAsState(
                 targetValue = if (open) 90f else 0f,
-                animationSpec = motion.fastEffectsSpec(),
+                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
                 label = "fab-icon-rotation",
             )
             Icon(

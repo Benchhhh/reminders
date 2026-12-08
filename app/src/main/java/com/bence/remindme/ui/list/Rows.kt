@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -28,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.data.ReminderList
 import com.bence.remindme.ui.ListDot
+import com.bence.remindme.ui.RoundCheckbox
 import com.bence.remindme.ui.repeatSuffix
 
 /** Section label above a run of rows, Apple-Reminders style. */
@@ -77,7 +77,7 @@ fun ReminderRow(
                 )
             },
             leadingContent = {
-                Checkbox(
+                RoundCheckbox(
                     checked = reminder.done,
                     onCheckedChange = { if (!reminder.done) onComplete() },
                 )
