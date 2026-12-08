@@ -14,6 +14,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +64,18 @@ fun ReminderRow(
     ) {
         ListItem(
             modifier = Modifier.clickable(onClick = onEdit),
+            // Express ListItem paints its own tonal container by default — flatten it
+            // so the parent Surface's fill is what shows.
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            headlineContent = {
+                Text(
+                    text = reminder.title,
+                    color = if (reminder.done) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                    textDecoration = if (reminder.done) TextDecoration.LineThrough else null,
+                )
+            },
             leadingContent = {
                 Checkbox(
                     checked = reminder.done,
@@ -88,13 +101,7 @@ fun ReminderRow(
                     Icon(Icons.Rounded.Delete, contentDescription = "Delete")
                 }
             },
-        ) {
-            Text(
-                text = reminder.title,
-                color = if (reminder.done) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
-                textDecoration = if (reminder.done) TextDecoration.LineThrough else null,
-            )
-        }
+        )
     }
 }
 
@@ -111,6 +118,10 @@ fun ListRow(list: ReminderList, count: Int, onClick: () -> Unit) {
     ) {
         ListItem(
             modifier = Modifier.clickable(onClick = onClick),
+            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            headlineContent = { Text(list.name) },
             leadingContent = { ListDot(list.colorIndex) },
             trailingContent = {
                 Row(
@@ -131,8 +142,6 @@ fun ListRow(list: ReminderList, count: Int, onClick: () -> Unit) {
                     )
                 }
             },
-        ) {
-            Text(list.name)
-        }
+        )
     }
 }

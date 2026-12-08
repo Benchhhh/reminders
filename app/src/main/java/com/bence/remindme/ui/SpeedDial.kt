@@ -97,7 +97,6 @@ private fun SpeedDialItem(icon: ImageVector, label: String, onClick: () -> Unit)
     Surface(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 3.dp,
         modifier = Modifier.clickable(onClick = onClick),
     ) {
         Row(

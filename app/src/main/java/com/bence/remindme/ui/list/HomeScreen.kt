@@ -255,7 +255,6 @@ private fun SearchPill(
         modifier = modifier.clickable(enabled = !active, onClick = onActivate),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 2.dp,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
