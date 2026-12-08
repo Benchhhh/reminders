@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -15,10 +14,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -46,8 +45,8 @@ fun ListDetailScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(list.name, color = accent) },
+            MediumTopAppBar(
+                title = { Text(list.name, color = accent, style = MaterialTheme.typography.headlineLarge) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -69,42 +68,48 @@ fun ListDetailScreen(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 96.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (upcoming.isEmpty()) {
-                item {
-                    Text(
-                        "Nothing in this group.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp, start = 8.dp),
-                    )
+            item {
+                TonalCard {
+                    if (upcoming.isEmpty()) {
+                        Text(
+                            "Nothing in this group.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                    upcoming.forEach { r ->
+                        ReminderRow(
+                            reminder = r,
+                            listName = "",
+                            onComplete = { onComplete(r.id) },
+                            onEdit = { onEdit(r) },
+                            onDelete = { onDelete(r.id) },
+                        )
+                    }
                 }
-            }
-            items(upcoming, key = { it.id }) { r ->
-                ReminderRow(
-                    reminder = r,
-                    listName = "",
-                    onComplete = { onComplete(r.id) },
-                    onEdit = { onEdit(r) },
-                    onDelete = { onDelete(r.id) },
-                )
             }
             if (completed.isNotEmpty()) {
                 item {
-                    TextButton(onClick = onToggleCompleted, modifier = Modifier.padding(top = 20.dp, start = 4.dp)) {
+                    TextButton(onClick = onToggleCompleted, modifier = Modifier.padding(top = 10.dp, start = 4.dp)) {
                         Text(if (state.showCompleted) "Hide completed" else "Completed (${completed.size})")
                     }
                 }
                 if (state.showCompleted) {
-                    items(completed, key = { it.id }) { r ->
-                        ReminderRow(
-                            reminder = r,
-                            listName = "",
-                            onComplete = {},
-                            onEdit = { onEdit(r) },
-                            onDelete = { onDelete(r.id) },
-                        )
+                    item {
+                        TonalCard {
+                            completed.forEach { r ->
+                                ReminderRow(
+                                    reminder = r,
+                                    listName = "",
+                                    onComplete = {},
+                                    onEdit = { onEdit(r) },
+                                    onDelete = { onDelete(r.id) },
+                                )
+                            }
+                        }
                     }
                 }
             }
