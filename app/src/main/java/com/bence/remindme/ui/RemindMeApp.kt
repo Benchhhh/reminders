@@ -5,13 +5,29 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -19,9 +35,20 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.bence.remindme.RemindMeApplication
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.ui.edit.ReminderEditor
-import com.bence.remindme.ui.list.ReminderListScreen
+import com.bence.remindme.ui.list.HomeScreen
+import com.bence.remindme.ui.list.ListDetailScreen
 
-/** App shell: permission gate, then list ↔ editor swap (whole app is 2 screens). */
+/** Screen beneath the editor overlay: the home tab, or one group's detail. */
+private sealed interface Dest {
+    data object Home : Dest
+    data class ListDetail(val listId: Long) : Dest
+}
+
+/**
+ * App shell: permission gate, then home tab ⇄ group detail (horizontal push) with the
+ * editor sliding up over both. All transitions come from the Expressive motion scheme.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun RemindMeApp(app: RemindMeApplication) {
     val vm: RemindersViewModel = viewModel(factory = viewModelFactory {
@@ -31,36 +58,110 @@ fun RemindMeApp(app: RemindMeApplication) {
 
     RequestNotificationPermission()
 
+    var dest by remember { mutableStateOf<Dest>(Dest.Home) }
+    var forward by remember { mutableStateOf(true) } // drives push/pop slide direction
     var editing by remember { mutableStateOf<Reminder?>(null) }
-    var creating by remember { mutableStateOf(false) }
+    var editorPresetListId by remember { mutableStateOf<Long?>(null) }
+    var editorOpen by remember { mutableStateOf(false) }
+    var newGroupOpen by remember { mutableStateOf(false) }
 
-    fun closeEditor() {
-        editing = null
-        creating = false
+    fun openEditor(reminder: Reminder?, presetListId: Long?) {
+        editing = reminder
+        editorPresetListId = presetListId
+        editorOpen = true
     }
 
-    if (creating || editing != null) {
-        ReminderEditor(
-            original = editing,
-            lists = state.lists,
-            onDismiss = ::closeEditor,
-            onSave = {
-                vm.save(it)
-                closeEditor()
+    Box(Modifier.fillMaxSize()) {
+        val motion = MaterialTheme.motionScheme
+        AnimatedContent(
+            targetState = dest,
+            label = "destination",
+            transitionSpec = {
+                val dir = if (forward) 1 else -1
+                (slideInHorizontally(motion.slowSpatialSpec<IntOffset>()) { it * dir / 2 } +
+                    fadeIn(motion.fastEffectsSpec())) togetherWith
+                    (slideOutHorizontally(motion.slowSpatialSpec<IntOffset>()) { -it * dir / 2 } +
+                        fadeOut(motion.fastEffectsSpec()))
             },
-            onCreateList = vm::createList,
-        )
-    } else {
-        ReminderListScreen(
-            state = state,
-            onAdd = { editing = null; creating = true },
-            onEdit = { editing = it },
-            onComplete = vm::complete,
-            onDelete = vm::delete,
-            onQuery = vm::setQuery,
-            onListFilter = vm::setListFilter,
-            onToggleCompleted = vm::toggleCompleted,
-        )
+        ) { target ->
+            when (target) {
+                Dest.Home -> HomeScreen(
+                    state = state,
+                    onAdd = { openEditor(null, null) },
+                    onNewGroup = { newGroupOpen = true },
+                    onOpenList = { id ->
+                        forward = true
+                        dest = Dest.ListDetail(id)
+                    },
+                    onEdit = { openEditor(it, null) },
+                    onComplete = vm::complete,
+                    onDelete = vm::delete,
+                    onQuery = vm::setQuery,
+                    onToggleCompleted = vm::toggleCompleted,
+                )
+                is Dest.ListDetail -> {
+                    val list = state.lists.firstOrNull { it.id == target.listId }
+                    if (list == null) {
+                        // The group vanished (deleted elsewhere) while we were looking at it.
+                        LaunchedEffect(target) {
+                            forward = false
+                            dest = Dest.Home
+                        }
+                    } else {
+                        ListDetailScreen(
+                            list = list,
+                            state = state,
+                            onBack = {
+                                forward = false
+                                dest = Dest.Home
+                            },
+                            onAdd = { openEditor(null, target.listId) },
+                            onEdit = { openEditor(it, null) },
+                            onComplete = vm::complete,
+                            onDelete = vm::delete,
+                            onToggleCompleted = vm::toggleCompleted,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Editor slides up over the tab, sheet-style.
+        AnimatedVisibility(
+            visible = editorOpen,
+            label = "editor",
+            enter = slideInVertically(MaterialTheme.motionScheme.slowSpatialSpec<IntOffset>()) { it } +
+                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+            exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec<IntOffset>()) { it } +
+                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+        ) {
+            ReminderEditor(
+                original = editing,
+                presetListId = editorPresetListId,
+                lists = state.lists,
+                onDismiss = { editorOpen = false },
+                onSave = {
+                    vm.save(it)
+                    editorOpen = false
+                },
+                onCreateList = { name, colorIndex, onCreated ->
+                    vm.createList(name, colorIndex, onCreated)
+                },
+            )
+        }
+
+        if (newGroupOpen) {
+            NewListDialog(
+                onDismiss = { newGroupOpen = false },
+                onConfirm = { name, colorIndex ->
+                    newGroupOpen = false
+                    vm.createList(name, colorIndex) { id ->
+                        forward = true
+                        dest = Dest.ListDetail(id)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -69,7 +170,7 @@ fun RemindMeApp(app: RemindMeApplication) {
 private fun RequestNotificationPermission() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val context = LocalContext.current
-    val alreadyGranted = androidx.core.content.ContextCompat.checkSelfPermission(
+    val alreadyGranted = ContextCompat.checkSelfPermission(
         context, Manifest.permission.POST_NOTIFICATIONS
     ) == PackageManager.PERMISSION_GRANTED
 

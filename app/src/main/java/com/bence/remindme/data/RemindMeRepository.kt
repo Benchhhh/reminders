@@ -102,8 +102,8 @@ class RemindMeRepository(
         refreshWidget()
     }
 
-    suspend fun createList(name: String): Long = io {
-        lists.insert(ReminderList(name = name))
+    suspend fun createList(name: String, colorIndex: Int = 0): Long = io {
+        lists.insert(ReminderList(name = name, colorIndex = colorIndex))
     }
 
     suspend fun deleteList(list: ReminderList) = io {

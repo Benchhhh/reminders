@@ -20,15 +20,18 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
         val completed: List<Reminder> = emptyList(),
         val lists: List<ReminderList> = emptyList(),
         val query: String = "",
-        val listFilter: Long? = null,
         val showCompleted: Boolean = false,
     )
 
-    private data class Filters(val query: String = "", val list: Long? = null, val showCompleted: Boolean = false)
+    private data class Filters(val query: String = "", val showCompleted: Boolean = false)
 
     private val filters = MutableStateFlow(Filters())
 
-    /** Filtering is client-side on purpose: family-sized datasets, zero query plumbing. */
+    /**
+     * Filtering is client-side on purpose: family-sized datasets, zero query plumbing.
+     * Per-group scoping became navigation (the detail screen filters by its own id), so
+     * the only filters left here are search + the completed toggle.
+     */
     val state: StateFlow<UiState> = combine(
         repo.observeUpcoming(),
         repo.observeCompleted(),
@@ -37,15 +40,13 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
     ) { upcoming, completed, lists, f ->
         UiState(
             upcoming = upcoming.filter { r ->
-                (f.list == null || r.listId == f.list) &&
-                    (f.query.isBlank() ||
-                        r.title.contains(f.query, ignoreCase = true) ||
-                        r.notes.contains(f.query, ignoreCase = true))
+                f.query.isBlank() ||
+                    r.title.contains(f.query, ignoreCase = true) ||
+                    r.notes.contains(f.query, ignoreCase = true)
             },
             completed = completed,
             lists = lists,
             query = f.query,
-            listFilter = f.list,
             showCompleted = f.showCompleted,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
@@ -55,13 +56,12 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
     }
 
     fun setQuery(value: String) = filters.update { it.copy(query = value) }
-    fun setListFilter(id: Long?) = filters.update { it.copy(list = id) }
     fun toggleCompleted() = filters.update { it.copy(showCompleted = !it.showCompleted) }
 
     fun save(reminder: Reminder) = viewModelScope.launch { repo.save(reminder) }
     fun complete(id: Long) = viewModelScope.launch { repo.complete(id) }
     fun delete(id: Long) = viewModelScope.launch { repo.delete(id) }
 
-    fun createList(name: String, onCreated: (Long) -> Unit) =
-        viewModelScope.launch { onCreated(repo.createList(name)) }
+    fun createList(name: String, colorIndex: Int, onCreated: (Long) -> Unit) =
+        viewModelScope.launch { onCreated(repo.createList(name, colorIndex)) }
 }
