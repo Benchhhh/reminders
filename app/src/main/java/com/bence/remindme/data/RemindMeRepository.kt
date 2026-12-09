@@ -11,8 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import java.time.ZonedDateTime
 
 /**
@@ -77,9 +75,9 @@ class RemindMeRepository(
         refreshWidget()
     }
 
-    suspend fun snooze(id: Long, minutes: Long = SNOOZE_MINUTES) = io {
+    suspend fun snooze(id: Long) = io {
         val r = reminders.byId(id) ?: return@io
-        val at = System.currentTimeMillis() + minutes * 60_000L
+        val at = System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L
         val updated = r.copy(nextTriggerAt = at, snoozedUntil = at)
         reminders.update(updated)
         scheduler.schedule(updated)
@@ -106,11 +104,6 @@ class RemindMeRepository(
         scheduler.cancel(id)
         reminders.delete(r)
         Notifier.dismiss(context, id)
-        refreshWidget()
-    }
-
-    suspend fun clearCompleted() = io {
-        reminders.clearCompleted()
         refreshWidget()
     }
 
@@ -174,7 +167,7 @@ class RemindMeRepository(
         refreshWidget()
     }
 
-    /** Rebuild pass after boot / update / import — idempotent. */
+    /** Rebuild pass after boot — idempotent. */
     suspend fun rescheduleAll() = io {
         val now = ZonedDateTime.now()
         reminders.all().filter { !it.done }.forEach { r ->
@@ -184,76 +177,6 @@ class RemindMeRepository(
             }
         }
         refreshWidget()
-    }
-
-    // endregion
-
-    // region manual JSON backup (driven by SAF pickers in the UI)
-
-    suspend fun exportJson(): String = io {
-        val listsJson = JSONArray()
-        lists.all().forEach {
-            listsJson.put(
-                JSONObject()
-                    .put("id", it.id)
-                    .put("name", it.name)
-                    .put("colorIndex", it.colorIndex)
-            )
-        }
-        val remindersJson = JSONArray()
-        reminders.all().forEach {
-            remindersJson.put(
-                JSONObject()
-                    .put("id", it.id)
-                    .put("title", it.title)
-                    .put("notes", it.notes)
-                    .put("listId", it.listId)
-                    .put("localTime", it.localTime)
-                    .put("zoneId", it.zoneId)
-                    .put("repeat", it.repeat.name)
-                    .put("repeatAnchor", it.repeatAnchor)
-                    .put("done", it.done)
-            )
-        }
-        JSONObject()
-            .put("version", BACKUP_VERSION)
-            .put("lists", listsJson)
-            .put("reminders", remindersJson)
-            .toString(2)
-    }
-
-    /** Replace-all restore: keeps "recover from this file" semantics predictable. */
-    suspend fun importJson(json: String) = io {
-        val root = JSONObject(json)
-        val listsJson = root.optJSONArray("lists") ?: JSONArray()
-        val remindersJson = root.optJSONArray("reminders") ?: JSONArray()
-
-        reminders.all().forEach { scheduler.cancel(it.id) }
-        reminders.clearAll()
-        lists.clearAll()
-
-        val idMap = HashMap<Long, Long>()
-        for (i in 0 until listsJson.length()) {
-            val o = listsJson.getJSONObject(i)
-            idMap[o.getLong("id")] =
-                lists.insert(ReminderList(name = o.getString("name"), colorIndex = o.optInt("colorIndex")))
-        }
-        for (i in 0 until remindersJson.length()) {
-            val o = remindersJson.getJSONObject(i)
-            val r = Reminder(
-                title = o.getString("title"),
-                notes = o.optString("notes"),
-                listId = idMap[o.getLong("listId")] ?: 0L,
-                localTime = o.getLong("localTime"),
-                zoneId = o.getString("zoneId"),
-                repeat = RepeatPreset.valueOf(o.optString("repeat", "NONE")),
-                repeatAnchor = o.optInt("repeatAnchor", 1),
-                done = o.optBoolean("done"),
-            )
-            val next = if (r.done) null else NextTrigger.compute(r, ZonedDateTime.now())
-            reminders.insert(r.copy(nextTriggerAt = next))
-        }
-        rescheduleAll()
     }
 
     // endregion
@@ -273,7 +196,6 @@ class RemindMeRepository(
     }
 
     companion object {
-        const val BACKUP_VERSION = 1
         const val SNOOZE_MINUTES = 15L
     }
 }

@@ -21,9 +21,6 @@ interface ReminderListDao {
     @Delete
     suspend fun delete(list: ReminderList)
 
-    @Query("DELETE FROM lists")
-    suspend fun clearAll()
-
     @Query("UPDATE lists SET name = :name, colorIndex = :colorIndex WHERE id = :id")
     suspend fun rename(id: Long, name: String, colorIndex: Int)
 

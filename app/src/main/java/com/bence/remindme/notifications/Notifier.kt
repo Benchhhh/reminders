@@ -31,7 +31,7 @@ object Notifier {
             PendingIntent.FLAG_IMMUTABLE,
         )
 
-        fun action(label: Int, intentAction: String, codeOffset: Int) = PendingIntent.getBroadcast(
+        fun action(intentAction: String, codeOffset: Int) = PendingIntent.getBroadcast(
             context, reminder.id.toInt() + codeOffset,
             Intent(context, ReminderReceiver::class.java)
                 .setAction(intentAction)
@@ -47,9 +47,9 @@ object Notifier {
             .setContentIntent(tap)
             .setAutoCancel(true)
             .addAction(0, context.getString(R.string.action_done),
-                action(R.string.action_done, ReminderReceiver.ACTION_DONE, 1_000_000))
+                action(ReminderReceiver.ACTION_DONE, 1_000_000))
             .addAction(0, context.getString(R.string.action_snooze),
-                action(R.string.action_snooze, ReminderReceiver.ACTION_SNOOZE, 2_000_000))
+                action(ReminderReceiver.ACTION_SNOOZE, 2_000_000))
             .build()
 
         context.getSystemService(NotificationManager::class.java)

@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -99,30 +98,15 @@ fun ListDetailScreen(
                     onDelete = { onDelete(r.id) },
                 )
             }
-            if (completed.isNotEmpty()) {
-                item {
-                    TextButton(onClick = onToggleCompleted, modifier = Modifier.padding(top = 8.dp, start = 4.dp)) {
-                        Text(if (state.showCompleted) "Hide completed" else "Completed (${completed.size})")
-                    }
-                }
-                if (state.showCompleted) {
-                    itemsIndexed(completed, key = { _, x -> "r-${x.id}" }) { index, r ->
-                        ReminderRow(
-                            reminder = r,
-                            listName = "",
-                            position = index,
-                            sectionSize = completed.size,
-                            modifier = Modifier.animateItem(),
-                            leaving = r.id in state.exiting,
-                            growIn = r.id in state.justCompleted,
-                            onComplete = {},
-                            onUncheck = { onUncheck(r.id) },
-                            onEdit = { onEdit(r) },
-                            onDelete = { onDelete(r.id) },
-                        )
-                    }
-                }
-            }
+            completedSection(
+                completed = completed,
+                state = state,
+                listNameFor = { "" },
+                onToggleCompleted = onToggleCompleted,
+                onUncheck = onUncheck,
+                onEdit = onEdit,
+                onDelete = onDelete,
+            )
         }
     }
 }

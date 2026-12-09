@@ -42,10 +42,4 @@ interface ReminderDao {
 
     @Query("UPDATE reminders SET nextTriggerAt = :at, snoozedUntil = NULL WHERE id = :id")
     suspend fun updateNextTrigger(id: Long, at: Long?)
-
-    @Query("DELETE FROM reminders WHERE done = 1")
-    suspend fun clearCompleted()
-
-    @Query("DELETE FROM reminders")
-    suspend fun clearAll()
 }

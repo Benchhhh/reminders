@@ -180,13 +180,7 @@ fun HomeScreen(
 
                 if (searching) {
                     if (state.upcoming.isEmpty()) {
-                        item {
-                            SubduedNote(
-                                if (state.query.isBlank()) "Nothing to search through."
-                                else "Nothing matches “${state.query}”.",
-                                start = 8.dp,
-                            )
-                        }
+                        item { SubduedNote("Nothing matches “${state.query}”.", start = 8.dp) }
                     }
                     itemsIndexed(state.upcoming, key = { _, x -> "r-${x.id}" }) { index, r ->
                         ReminderRow(
@@ -259,30 +253,17 @@ fun HomeScreen(
                         }
                     }
 
-                    if (state.completed.isNotEmpty()) {
-                        item {
-                            TextButton(onClick = onToggleCompleted, modifier = Modifier.padding(top = 8.dp, start = 4.dp)) {
-                                Text(if (state.showCompleted) "Hide completed" else "Completed (${state.completed.size})")
-                            }
-                        }
-                        if (state.showCompleted) {
-                            itemsIndexed(state.completed, key = { _, x -> "r-${x.id}" }) { index, r ->
-                                ReminderRow(
-                                    reminder = r,
-                                    listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
-                                    position = index,
-                                    sectionSize = state.completed.size,
-                                    modifier = Modifier.animateItem(),
-                                    leaving = r.id in state.exiting,
-                                    growIn = r.id in state.justCompleted,
-                                    onComplete = {},
-                                    onUncheck = { onUncheck(r.id) },
-                                    onEdit = { onEdit(r) },
-                                    onDelete = { onDelete(r.id) },
-                                )
-                            }
-                        }
-                    }
+                    completedSection(
+                        completed = state.completed,
+                        state = state,
+                        listNameFor = { r ->
+                            state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty()
+                        },
+                        onToggleCompleted = onToggleCompleted,
+                        onUncheck = onUncheck,
+                        onEdit = onEdit,
+                        onDelete = onDelete,
+                    )
                 }
             }
 

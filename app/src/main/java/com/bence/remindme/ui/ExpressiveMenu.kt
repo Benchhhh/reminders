@@ -56,17 +56,15 @@ fun ExpressiveMenu(
 }
 
 /**
- * One menu row: leading icon slot, label, optional trailing slot. The whole row is a
- * stadium pill that swells in color while pressed (or stays tinted when [selected]) and
- * compresses slightly on press — the expressive press choreography.
+ * One menu row: leading icon slot + label. The whole row is a stadium pill that swells
+ * in color while pressed (or stays tinted when [selected]) and compresses slightly on
+ * press — the expressive press choreography.
  */
 @Composable
 fun ExpressiveMenuItem(
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
     leading: (@Composable () -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
     selected: Boolean = false,
     destructive: Boolean = false,
 ) {
@@ -95,7 +93,7 @@ fun ExpressiveMenuItem(
     }
     CompositionLocalProvider(LocalContentColor provides contentColor) {
         Row(
-            modifier
+            Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp)
                 .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -116,16 +114,15 @@ fun ExpressiveMenuItem(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            trailing?.invoke()
         }
     }
 }
 
 /** Hairline separating menu sections (destructive actions, secondary commands). */
 @Composable
-fun ExpressiveMenuDivider(modifier: Modifier = Modifier) {
+fun ExpressiveMenuDivider() {
     HorizontalDivider(
-        modifier.padding(horizontal = 22.dp, vertical = 4.dp),
+        Modifier.padding(horizontal = 22.dp, vertical = 4.dp),
         thickness = 1.dp,
         color = MaterialTheme.colorScheme.outlineVariant,
     )

@@ -47,12 +47,11 @@ import com.bence.remindme.ui.repeatSuffix
 
 /** Section label above a run of rows, Apple-Reminders style. */
 @Composable
-fun SectionHeader(title: String, tint: Color = Color.Unspecified, modifier: Modifier = Modifier) {
+fun SectionHeader(title: String) {
     Text(
         title,
         style = MaterialTheme.typography.titleMedium,
-        color = tint,
-        modifier = modifier.padding(start = 8.dp, top = 16.dp, bottom = 2.dp),
+        modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 2.dp),
     )
 }
 

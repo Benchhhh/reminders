@@ -19,7 +19,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,13 +44,11 @@ private val ListAccents = listOf(
     Color(0xFFCB5F92), // pink
 )
 
-val accentCount: Int get() = ListAccents.size
-
 fun listColor(index: Int): Color = ListAccents[abs(index % ListAccents.size)]
 
 @Composable
-fun ListDot(colorIndex: Int, modifier: Modifier = Modifier) {
-    Box(modifier.size(20.dp).background(listColor(colorIndex), CircleShape))
+fun ListDot(colorIndex: Int) {
+    Box(Modifier.size(20.dp).background(listColor(colorIndex), CircleShape))
 }
 
 /** Create-group dialog shared by the home speed dial and the editor's list picker. */
@@ -85,7 +82,7 @@ fun ListEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    (0 until accentCount).forEach { i ->
+                    (0 until ListAccents.size).forEach { i ->
                         Box(
                             modifier = Modifier
                                 .size(27.dp)
