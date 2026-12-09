@@ -121,6 +121,17 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
     fun createList(name: String, colorIndex: Int, onCreated: (Long) -> Unit) =
         viewModelScope.launch { onCreated(repo.createList(name, colorIndex)) }
 
+    fun editList(id: Long, name: String, colorIndex: Int) =
+        viewModelScope.launch { repo.editList(id, name, colorIndex) }
+
+    fun duplicateList(id: Long) = viewModelScope.launch { repo.duplicateList(id) }
+
+    fun togglePin(list: ReminderList) = viewModelScope.launch { repo.setPinned(list.id, !list.pinned) }
+
+    fun reorderLists(orderedIds: List<Long>) = viewModelScope.launch { repo.reorderLists(orderedIds) }
+
+    fun deleteList(list: ReminderList) = viewModelScope.launch { repo.deleteList(list) }
+
     private companion object {
         const val COMPLETE_HOLD_MS = 3_000L
         const val EXIT_MS = 400L

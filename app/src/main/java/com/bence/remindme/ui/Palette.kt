@@ -57,11 +57,24 @@ fun ListDot(colorIndex: Int, modifier: Modifier = Modifier) {
 /** Create-group dialog shared by the home speed dial and the editor's list picker. */
 @Composable
 fun NewListDialog(onDismiss: () -> Unit, onConfirm: (name: String, colorIndex: Int) -> Unit) {
-    var name by rememberSaveable { mutableStateOf("") }
-    var color by rememberSaveable { mutableStateOf(0) }
+    ListEditorDialog("New group", "", 0, "Create", onDismiss, onConfirm)
+}
+
+/** The same name + accent dialog for creating and editing a group. */
+@Composable
+fun ListEditorDialog(
+    title: String,
+    initialName: String,
+    initialColorIndex: Int,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, colorIndex: Int) -> Unit,
+) {
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var color by rememberSaveable { mutableStateOf(initialColorIndex) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New group") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
@@ -93,7 +106,7 @@ fun NewListDialog(onDismiss: () -> Unit, onConfirm: (name: String, colorIndex: I
             TextButton(onClick = {
                 val trimmed = name.trim()
                 if (trimmed.isNotEmpty()) onConfirm(trimmed, color)
-            }) { Text("Create") }
+            }) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

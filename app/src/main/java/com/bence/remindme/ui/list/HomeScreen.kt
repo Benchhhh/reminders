@@ -32,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -40,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +60,16 @@ import com.bence.remindme.ui.RemindersViewModel
 import com.bence.remindme.ui.SpeedDialFab
 import java.time.LocalDate
 import java.time.ZoneId
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import com.bence.remindme.data.ReminderList
+import com.bence.remindme.ui.ListEditorDialog
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -82,12 +94,22 @@ fun HomeScreen(
     onDelete: (Long) -> Unit,
     onQuery: (String) -> Unit,
     onToggleCompleted: () -> Unit,
+    onListRename: (id: Long, name: String, colorIndex: Int) -> Unit,
+    onListDuplicate: (Long) -> Unit,
+    onListPin: (ReminderList) -> Unit,
+    onListDelete: (ReminderList) -> Unit,
+    onListReorder: (List<Long>) -> Unit,
 ) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val searching = state.query.isNotBlank()
     val motion = MaterialTheme.motionScheme
     val searchFocus = remember { FocusRequester() }
     LaunchedEffect(searchActive) { if (searchActive) searchFocus.requestFocus() }
+    // Long-press context menu over a group row + the dialogs/sheet it opens.
+    var listMenu by remember { mutableStateOf<ListMenuAnchor?>(null) }
+    var editTarget by remember { mutableStateOf<ReminderList?>(null) }
+    var deleteTarget by remember { mutableStateOf<ReminderList?>(null) }
+    var moveOpen by remember { mutableStateOf(false) }
     val pillEnd by animateDpAsState(
         if (searchActive) 16.dp else 132.dp, // 132 = Large FAB (96) + its margin (16) + gap (20)
         // Gentle spring: a small overshoot, then settles fast.
@@ -95,6 +117,10 @@ fun HomeScreen(
         label = "searchPillEnd",
     )
 
+    // Overlay root for the context menu: origin at (0,0) of the window, so row
+    // positionInRoot values double as offsets inside it.
+    val containerSize = remember { mutableStateOf(IntSize.Zero) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { containerSize.value = it.size }) {
     Scaffold(
         floatingActionButton = {
             AnimatedVisibility(
@@ -144,6 +170,12 @@ fun HomeScreen(
                             modifier = Modifier.padding(bottom = 10.dp),
                         )
                     }
+                }
+
+                if (!searching) {
+                    // M3 Expressive wavy bar: how far the day has travelled toward the
+                    // next due reminder (see [NextDueWavy]).
+                    item { NextDueWavy(state.upcoming) }
                 }
 
                 if (searching) {
@@ -200,13 +232,31 @@ fun HomeScreen(
 
                     item { SectionHeader("My Lists") }
                     itemsIndexed(state.lists, key = { _, x -> "l-${x.id}" }) { index, l ->
-                        ListRow(
-                            list = l,
-                            position = index,
-                            sectionSize = state.lists.size,
-                            count = state.upcoming.count { it.listId == l.id },
-                            onClick = { onOpenList(l.id) },
-                        )
+                        val rowRoot = remember { mutableStateOf(IntOffset.Zero) }
+                        Box(
+                            Modifier.onGloballyPositioned { c ->
+                                val o = c.localToRoot(Offset.Zero)
+                                rowRoot.value = IntOffset(o.x.roundToInt(), o.y.roundToInt())
+                            },
+                        ) {
+                            ListRow(
+                                list = l,
+                                position = index,
+                                sectionSize = state.lists.size,
+                                count = state.upcoming.count { it.listId == l.id },
+                                onClick = { onOpenList(l.id) },
+                                onLongPress = { p ->
+                                    val root = rowRoot.value
+                                    listMenu = ListMenuAnchor(
+                                        l,
+                                        IntOffset(
+                                            (root.x + p.x).roundToInt(),
+                                            (root.y + p.y).roundToInt(),
+                                        ),
+                                    )
+                                },
+                            )
+                        }
                     }
 
                     if (state.completed.isNotEmpty()) {
@@ -269,7 +319,80 @@ fun HomeScreen(
             )
         }
     }
+
+        listMenu?.let { m ->
+            ListContextMenu(
+                list = state.lists.firstOrNull { it.id == m.list.id } ?: m.list,
+                press = m.at,
+                container = containerSize.value,
+                onDismiss = { listMenu = null },
+                onEdit = {
+                    editTarget = state.lists.firstOrNull { it.id == m.list.id } ?: m.list
+                    listMenu = null
+                },
+                onDuplicate = { onListDuplicate(m.list.id); listMenu = null },
+                onMove = { moveOpen = true; listMenu = null },
+                onPin = { onListPin(state.lists.first { it.id == m.list.id }); listMenu = null },
+                onDelete = {
+                    deleteTarget = state.lists.firstOrNull { it.id == m.list.id } ?: m.list
+                    listMenu = null
+                },
+            )
+        }
+        editTarget?.let { t ->
+            ListEditorDialog(
+                title = "Edit group",
+                initialName = t.name,
+                initialColorIndex = t.colorIndex,
+                confirmLabel = "Save",
+                onDismiss = { editTarget = null },
+                onConfirm = { n, c ->
+                    onListRename(t.id, n, c)
+                    editTarget = null
+                },
+            )
+        }
+        deleteTarget?.let { t ->
+            val members = state.upcoming.count { it.listId == t.id } +
+                state.completed.count { it.listId == t.id }
+            AlertDialog(
+                onDismissRequest = { deleteTarget = null },
+                title = { Text("Delete group?") },
+                text = {
+                    Text(
+                        if (members > 0) {
+                            "“${t.name}” and its $members reminder${if (members == 1) "" else "s"} " +
+                                "will be deleted. This can’t be undone."
+                        } else {
+                            "“${t.name}” will be deleted. This can’t be undone."
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = { onListDelete(t); deleteTarget = null },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error,
+                        ),
+                    ) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleteTarget = null }) { Text("Cancel") }
+                },
+            )
+        }
+        if (moveOpen) {
+            MoveListsSheet(
+                lists = state.lists,
+                onDismiss = { moveOpen = false },
+                onReorder = onListReorder,
+            )
+        }
+    }
 }
+
+/** Long-press menu state: the group plus the press point, in window-root coordinates. */
+private data class ListMenuAnchor(val list: ReminderList, val at: IntOffset)
 
 /**
  * M3 search bar as a round tonal pill. Idle: icon + label, sized edge-to-FAB.
@@ -355,6 +478,31 @@ private fun SearchPill(
             }
         }
     }
+}
+
+/**
+ * M3 Expressive wavy bar under "Today": how close the next due reminder is. Determinate —
+ * the day's travel from midnight toward the next trigger (full once it is due/overdue).
+ * Hidden entirely when nothing is pending.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun NextDueWavy(upcoming: List<Reminder>) {
+    val due = upcoming.mapNotNull { it.nextTriggerAt }.minOrNull() ?: return
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            now = System.currentTimeMillis()
+        }
+    }
+    val dayStart = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val span = (due - dayStart).coerceAtLeast(60_000L)
+    val frac = ((now - dayStart).toFloat() / span).coerceIn(0f, 1f)
+    LinearWavyProgressIndicator(
+        progress = { frac },
+        modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 8.dp),
+    )
 }
 
 @Composable

@@ -7,9 +7,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -22,13 +25,20 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.bence.remindme.R
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.data.ReminderList
 import com.bence.remindme.ui.ListDot
@@ -140,31 +150,59 @@ fun ReminderRow(
  * sections share one visual language. Dot, name, count, chevron.
  */
 @Composable
-fun ListRow(list: ReminderList, count: Int, position: Int, sectionSize: Int, onClick: () -> Unit) {
+fun ListRow(
+    list: ReminderList,
+    count: Int,
+    position: Int,
+    sectionSize: Int,
+    onClick: () -> Unit,
+    onLongPress: (Offset) -> Unit = {},
+) {
+    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    // Press-position watchdog for the context menu anchor: it never consumes, so
+    // SegmentedListItem's own combinedClickable still owns the tap and the long press.
+    var press by remember { mutableStateOf(Offset.Zero) }
     SegmentedListItem(
         onClick = onClick,
+        onLongClick = { onLongPress(press) },
+        onLongClickLabel = "Group options",
         shapes = ListItemDefaults.segmentedShapes(position, sectionSize),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         ),
-        modifier = Modifier.fillMaxWidth(),
+        elevation = ListItemDefaults.elevation(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(list.id) {
+                awaitEachGesture {
+                    press = awaitFirstDown(requireUnconsumed = false).position
+                }
+            },
         leadingContent = { ListDot(list.colorIndex) },
         trailingContent = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (list.pinned) {
+                    Icon(
+                        painterResource(R.drawable.ic_push_pin),
+                        contentDescription = "Pinned",
+                        modifier = Modifier.size(15.dp),
+                        tint = onSurfaceVariant,
+                    )
+                }
                 if (count > 0) {
                     Text(
                         "$count",
                         style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = onSurfaceVariant,
                     )
                 }
                 Icon(
                     Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = onSurfaceVariant,
                 )
             }
         },

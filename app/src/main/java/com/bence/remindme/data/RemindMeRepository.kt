@@ -1,6 +1,7 @@
 package com.bence.remindme.data
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.bence.remindme.domain.NextTrigger
 import com.bence.remindme.notifications.Notifier
 import com.bence.remindme.notifications.ReminderScheduler
@@ -114,13 +115,60 @@ class RemindMeRepository(
     }
 
     suspend fun createList(name: String, colorIndex: Int = 0): Long = io {
-        lists.insert(ReminderList(name = name, colorIndex = colorIndex))
+        val pos = (lists.all().maxOfOrNull { it.position } ?: -1) + 1
+        lists.insert(ReminderList(name = name, colorIndex = colorIndex, position = pos))
+    }
+
+    /** Save from the long-press menu's "Edit": rename + recolor in place. */
+    suspend fun editList(id: Long, name: String, colorIndex: Int) = io {
+        lists.rename(id, name, colorIndex)
+    }
+
+    /** Deep copy of a group — renamed with "(n)", slotted right below the original —
+     *  plus every reminder it holds, with alarms armed for the copies. */
+    suspend fun duplicateList(id: Long) = io {
+        db.withTransaction {
+            val all = lists.all()
+            val src = all.firstOrNull { it.id == id } ?: return@withTransaction
+            val copy = src.copy(
+                id = 0,
+                name = nextDuplicateName(all.map { it.name }, src.name),
+                pinned = false,
+            )
+            val newId = lists.insert(copy)
+            val order = all.toMutableList()
+            order.add(order.indexOfFirst { it.id == id } + 1, copy.copy(id = newId))
+            order.forEachIndexed { i, l -> lists.setPosition(l.id, i) }
+            val now = ZonedDateTime.now()
+            reminders.all().filter { it.listId == id }.forEach { r ->
+                val next = if (r.done) null else NextTrigger.compute(r, now)
+                val saved = r.copy(id = 0, listId = newId, nextTriggerAt = next)
+                val newRid = reminders.insert(saved)
+                if (next != null) scheduler.schedule(saved.copy(id = newRid))
+            }
+        }
+        refreshWidget()
+    }
+
+    suspend fun setPinned(id: Long, pinned: Boolean) = io {
+        lists.setPinned(id, pinned)
+    }
+
+    /** Persist a Move: ids in their new top-to-bottom order. */
+    suspend fun reorderLists(orderedIds: List<Long>) = io {
+        db.withTransaction {
+            lists.all().forEach { l ->
+                val i = orderedIds.indexOf(l.id)
+                if (i >= 0) lists.setPosition(l.id, i)
+            }
+        }
     }
 
     suspend fun deleteList(list: ReminderList) = io {
         reminders.all().filter { it.listId == list.id }.forEach {
             scheduler.cancel(it.id)
             reminders.delete(it)
+            Notifier.dismiss(context, it.id)
         }
         lists.delete(list)
         refreshWidget()

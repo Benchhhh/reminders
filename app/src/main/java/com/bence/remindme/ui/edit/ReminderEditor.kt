@@ -15,14 +15,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
@@ -51,6 +49,10 @@ import com.bence.remindme.data.Reminder
 import com.bence.remindme.data.ReminderList
 import com.bence.remindme.data.RepeatPreset
 import com.bence.remindme.domain.NextTrigger
+import com.bence.remindme.ui.ExpressiveMenu
+import com.bence.remindme.ui.ExpressiveMenuDivider
+import com.bence.remindme.ui.ExpressiveMenuItem
+import com.bence.remindme.ui.ListDot
 import com.bence.remindme.ui.NewListDialog
 import com.bence.remindme.ui.label
 import java.time.DayOfWeek
@@ -174,15 +176,11 @@ fun ReminderEditor(
             FullWidthPill("Repeat", repeat.label, expanded = repeatMenuOpen) {
                 repeatMenuOpen = true
             }
-            DropdownMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
+            ExpressiveMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
                 RepeatPreset.entries.forEach { mode ->
-                    DropdownMenuItem(
-                        text = { Text(mode.label) },
-                        leadingIcon = if (repeat == mode) {
-                            { Icon(Icons.Rounded.Check, null) }
-                        } else {
-                            null
-                        },
+                    ExpressiveMenuItem(
+                        label = mode.label,
+                        selected = repeat == mode,
                         onClick = {
                             selectRepeat(mode)
                             repeatMenuOpen = false
@@ -228,23 +226,22 @@ fun ReminderEditor(
                 lists.firstOrNull { it.id == listId }?.name ?: "Choose group",
                 expanded = listMenuOpen,
             ) { listMenuOpen = true }
-            DropdownMenu(expanded = listMenuOpen, onDismissRequest = { listMenuOpen = false }) {
+            ExpressiveMenu(expanded = listMenuOpen, onDismissRequest = { listMenuOpen = false }) {
                 lists.forEach { l ->
-                    DropdownMenuItem(
-                        text = { Text(l.name) },
-                        leadingIcon = if (listId == l.id) {
-                            { Icon(Icons.Rounded.Check, null) }
-                        } else {
-                            null
-                        },
+                    ExpressiveMenuItem(
+                        label = l.name,
+                        leading = { ListDot(l.colorIndex) },
+                        selected = listId == l.id,
                         onClick = {
                             listId = l.id
                             listMenuOpen = false
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text("New group…") },
+                ExpressiveMenuDivider()
+                ExpressiveMenuItem(
+                    label = "New group…",
+                    leading = { Icon(Icons.Rounded.Add, null) },
                     onClick = {
                         listMenuOpen = false
                         newListOpen = true

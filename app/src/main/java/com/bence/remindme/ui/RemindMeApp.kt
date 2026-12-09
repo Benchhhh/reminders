@@ -102,6 +102,11 @@ fun RemindMeApp(app: RemindMeApplication) {
                     onDelete = vm::delete,
                     onQuery = vm::setQuery,
                     onToggleCompleted = vm::toggleCompleted,
+                    onListRename = vm::editList,
+                    onListDuplicate = vm::duplicateList,
+                    onListPin = vm::togglePin,
+                    onListDelete = vm::deleteList,
+                    onListReorder = vm::reorderLists,
                 )
                 is Dest.ListDetail -> {
                     val list = state.lists.firstOrNull { it.id == target.listId }
