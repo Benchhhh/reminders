@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -14,6 +14,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFloatingActionButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
@@ -70,7 +71,7 @@ fun ListDetailScreen(
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 96.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         ) {
             if (upcoming.isEmpty()) {
                 item {
@@ -82,10 +83,12 @@ fun ListDetailScreen(
                     )
                 }
             }
-            items(upcoming, key = { "r-${it.id}" }) { r ->
+            itemsIndexed(upcoming, key = { _, x -> "r-${x.id}" }) { index, r ->
                 ReminderRow(
                     reminder = r,
                     listName = "",
+                    position = index,
+                    sectionSize = upcoming.size,
                     modifier = Modifier.animateItem(),
                     checked = r.done || r.id in state.pendingDone,
                     leaving = r.id in state.exiting,
@@ -103,10 +106,12 @@ fun ListDetailScreen(
                     }
                 }
                 if (state.showCompleted) {
-                    items(completed, key = { "r-${it.id}" }) { r ->
+                    itemsIndexed(completed, key = { _, x -> "r-${x.id}" }) { index, r ->
                         ReminderRow(
                             reminder = r,
                             listName = "",
+                            position = index,
+                            sectionSize = completed.size,
                             modifier = Modifier.animateItem(),
                             leaving = r.id in state.exiting,
                             growIn = r.id in state.justCompleted,

@@ -6,28 +6,26 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
@@ -41,6 +39,7 @@ import com.bence.remindme.data.Reminder
 import com.bence.remindme.ui.edit.ReminderEditor
 import com.bence.remindme.ui.list.HomeScreen
 import com.bence.remindme.ui.list.ListDetailScreen
+import kotlinx.coroutines.launch
 
 /** Screen beneath the editor overlay: the home tab, or one group's detail. */
 private sealed interface Dest {
@@ -50,9 +49,9 @@ private sealed interface Dest {
 
 /**
  * App shell: permission gate, then home tab ⇄ group detail (horizontal push) with the
- * editor sliding up over both. All transitions come from the Expressive motion scheme.
+ * editor in an Expressive modal bottom sheet. Transitions use the Expressive motion scheme.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun RemindMeApp(app: RemindMeApplication) {
     val vm: RemindersViewModel = viewModel(factory = viewModelFactory {
@@ -132,40 +131,28 @@ fun RemindMeApp(app: RemindMeApplication) {
             }
         }
 
-        // Editor: card sliding up over a dim scrim; tapping the scrim dismisses it.
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            AnimatedVisibility(
-                visible = editorOpen,
-                label = "editor-scrim",
-                enter = fadeIn(motion.fastEffectsSpec()),
-                exit = fadeOut(motion.fastEffectsSpec()),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { editorOpen = false },
-                        ),
-                )
+        // Editor: Expressive modal bottom sheet — it slides up on open, and the drag
+        // handle (swipe down), scrim tap, and back all close it through one path.
+        if (editorOpen) {
+            val sheetState = rememberBottomSheetState(
+                initialValue = SheetValue.Hidden,
+                enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+            )
+            val sheetScope = rememberCoroutineScope()
+            // Animate the sheet down first; only unmount once it is fully hidden.
+            val hideSheet: () -> Unit = {
+                sheetScope.launch { sheetState.hide() }
+                    .invokeOnCompletion { if (!sheetState.isVisible) editorOpen = false }
             }
-            AnimatedVisibility(
-                visible = editorOpen,
-                label = "editor",
-                enter = slideInVertically(motion.slowSpatialSpec<IntOffset>()) { it },
-                exit = slideOutVertically(motion.fastSpatialSpec<IntOffset>()) { it } +
-                    fadeOut(motion.fastEffectsSpec()),
-            ) {
+            ModalBottomSheet(onDismissRequest = hideSheet, sheetState = sheetState) {
                 ReminderEditor(
                     original = editing,
                     presetListId = editorPresetListId,
                     lists = state.lists,
-                    onDismiss = { editorOpen = false },
+                    onDismiss = hideSheet,
                     onSave = {
                         vm.save(it)
-                        editorOpen = false
+                        hideSheet()
                     },
                     onCreateList = { name, colorIndex, onCreated ->
                         vm.createList(name, colorIndex, onCreated)

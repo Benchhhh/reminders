@@ -96,7 +96,7 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
         }
     }
 
-    /** Untick: cancels an in-flight completion, or shrinks a completed row back to upcoming. */
+    /** Untick: cancels an in-flight completion, or slides a completed row back to upcoming. */
     fun uncheck(id: Long) {
         motionJobs.remove(id)?.let { job ->
             job.cancel()
@@ -107,7 +107,8 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
             motion.update { m -> m.copy(exiting = m.exiting + id, justDone = m.justDone - id) }
             delay(EXIT_MS)
             repo.restore(id)
-            motion.update { it.copy(exiting = it.exiting - id) }
+            // Land with the slide-in from the left, mirroring the completion direction.
+            motion.update { m -> m.copy(exiting = m.exiting - id, justDone = m.justDone + id) }
             motionJobs.remove(id)
         }
     }

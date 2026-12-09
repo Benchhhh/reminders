@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -124,7 +125,7 @@ fun HomeScreen(
                     top = 12.dp,
                     bottom = 96.dp, // clear pill + dial
                 ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
             ) {
                 item {
                     Row(
@@ -155,10 +156,12 @@ fun HomeScreen(
                             )
                         }
                     }
-                    items(state.upcoming, key = { "r-${it.id}" }) { r ->
+                    itemsIndexed(state.upcoming, key = { _, x -> "r-${x.id}" }) { index, r ->
                         ReminderRow(
                             reminder = r,
                             listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
+                            position = index,
+                            sectionSize = state.upcoming.size,
                             modifier = Modifier.animateItem(),
                             checked = r.done || r.id in state.pendingDone,
                             leaving = r.id in state.exiting,
@@ -178,8 +181,10 @@ fun HomeScreen(
                     if (today.isEmpty()) {
                         item { SubduedNote("Nothing due today.", start = 8.dp) }
                     }
-                    items(today, key = { "r-${it.id}" }) { r ->
+                    itemsIndexed(today, key = { _, x -> "r-${x.id}" }) { index, r ->
                         ReminderRow(
+                            position = index,
+                            sectionSize = today.size,
                             reminder = r,
                             listName = "",
                             modifier = Modifier.animateItem(),
@@ -194,9 +199,11 @@ fun HomeScreen(
                     }
 
                     item { SectionHeader("My Lists") }
-                    items(state.lists, key = { "l-${it.id}" }) { l ->
+                    itemsIndexed(state.lists, key = { _, x -> "l-${x.id}" }) { index, l ->
                         ListRow(
                             list = l,
+                            position = index,
+                            sectionSize = state.lists.size,
                             count = state.upcoming.count { it.listId == l.id },
                             onClick = { onOpenList(l.id) },
                         )
@@ -209,10 +216,12 @@ fun HomeScreen(
                             }
                         }
                         if (state.showCompleted) {
-                            items(state.completed, key = { "r-${it.id}" }) { r ->
+                            itemsIndexed(state.completed, key = { _, x -> "r-${x.id}" }) { index, r ->
                                 ReminderRow(
                                     reminder = r,
                                     listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
+                                    position = index,
+                                    sectionSize = state.completed.size,
                                     modifier = Modifier.animateItem(),
                                     leaving = r.id in state.exiting,
                                     growIn = r.id in state.justCompleted,

@@ -7,12 +7,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -30,12 +27,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -117,153 +112,144 @@ fun ReminderEditor(
     var listMenuOpen by remember { mutableStateOf(false) }
     var newListOpen by remember { mutableStateOf(false) }
 
-    // Card node spans flush to the bottom; insets live on the scrolling content.
-    Surface(
+    // The ModalBottomSheet is the container now: shape, color, tonal elevation, and
+    // drag handle all come from the sheet. The form is its scrollable content — the
+    // sheet consumes window insets and imePadding lifts fields above the keyboard.
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight(0.88f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 12.dp,
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-                Spacer(Modifier.weight(1f))
-                Text(
-                    if (original == null) "New" else "Edit",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Spacer(Modifier.weight(1f))
-                Button(
-                    onClick = {
-                        onSave(
-                            (original ?: Reminder(title = "", listId = 0, localTime = 0, zoneId = "")).copy(
-                                title = title.trim(),
-                                notes = notes.trim(),
-                                listId = listId,
-                                localTime = LocalDateTime.of(date, time).toInstant(ZoneOffset.UTC).toEpochMilli(),
-                                zoneId = original?.zoneId ?: ZoneId.systemDefault().id,
-                                repeat = repeat,
-                                repeatAnchor = anchor,
-                            )
-                        )
-                    },
-                    enabled = title.isNotBlank() && listId != 0L,
-                ) { Text("Save") }
-            }
-
-            OutlinedTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = { Text("What") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (original == null) "New" else "Edit",
+                style = MaterialTheme.typography.titleLarge,
             )
-            OutlinedTextField(
-                value = notes,
-                onValueChange = { notes = it },
-                label = { Text("Notes (optional)") },
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            FullWidthPill("Date", date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))) {
-                showDatePicker = true
-            }
-            FullWidthPill("Time", time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()))) {
-                showTimePicker = true
-            }
-
-            // Repeat: one full-width dropdown instead of a chip row.
-            Box {
-                FullWidthPill("Repeat", repeat.label, expanded = repeatMenuOpen) {
-                    repeatMenuOpen = true
-                }
-                DropdownMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
-                    RepeatPreset.entries.forEach { mode ->
-                        DropdownMenuItem(
-                            text = { Text(mode.label) },
-                            leadingIcon = if (repeat == mode) {
-                                { Icon(Icons.Rounded.Check, null) }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                selectRepeat(mode)
-                                repeatMenuOpen = false
-                            },
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = {
+                    onSave(
+                        (original ?: Reminder(title = "", listId = 0, localTime = 0, zoneId = "")).copy(
+                            title = title.trim(),
+                            notes = notes.trim(),
+                            listId = listId,
+                            localTime = LocalDateTime.of(date, time).toInstant(ZoneOffset.UTC).toEpochMilli(),
+                            zoneId = original?.zoneId ?: ZoneId.systemDefault().id,
+                            repeat = repeat,
+                            repeatAnchor = anchor,
                         )
-                    }
-                }
-            }
-            if (repeat == RepeatPreset.WEEKLY) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DayOfWeek.entries.forEach { day ->
-                        FilterChip(
-                            selected = anchor == day.value,
-                            onClick = { anchor = day.value },
-                            label = { Text(day.getDisplayName(TextStyle.NARROW, Locale.getDefault())) },
-                        )
-                    }
-                }
-            }
-            if (repeat == RepeatPreset.MONTHLY) {
-                // Plain remember is enough: `anchor` is saveable, so a recreation
-                // re-seeds the slider from the restored day-of-month.
-                val monthSlider = remember {
-                    SliderState(value = anchor.toFloat(), steps = 29, trackRange = 1f..31f)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Slider(
-                        state = monthSlider,
-                        onValueChange = { v ->
-                            monthSlider.value = v
-                            anchor = v.roundToInt()
-                        },
-                        modifier = Modifier.weight(1f),
                     )
-                    Text("day $anchor", modifier = Modifier.padding(start = 12.dp))
-                }
-            }
+                },
+                enabled = title.isNotBlank() && listId != 0L,
+            ) { Text("Save") }
+        }
 
-            // Group: same full-width dropdown treatment.
-            Box {
-                FullWidthPill(
-                    "Group",
-                    lists.firstOrNull { it.id == listId }?.name ?: "Choose group",
-                    expanded = listMenuOpen,
-                ) { listMenuOpen = true }
-                DropdownMenu(expanded = listMenuOpen, onDismissRequest = { listMenuOpen = false }) {
-                    lists.forEach { l ->
-                        DropdownMenuItem(
-                            text = { Text(l.name) },
-                            leadingIcon = if (listId == l.id) {
-                                { Icon(Icons.Rounded.Check, null) }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                listId = l.id
-                                listMenuOpen = false
-                            },
-                        )
-                    }
+        OutlinedTextField(
+            value = title,
+            onValueChange = { title = it },
+            label = { Text("What") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = notes,
+            onValueChange = { notes = it },
+            label = { Text("Notes (optional)") },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        FullWidthPill("Date", date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))) {
+            showDatePicker = true
+        }
+        FullWidthPill("Time", time.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()))) {
+            showTimePicker = true
+        }
+
+        // Repeat: one full-width dropdown instead of a chip row.
+        Box {
+            FullWidthPill("Repeat", repeat.label, expanded = repeatMenuOpen) {
+                repeatMenuOpen = true
+            }
+            DropdownMenu(expanded = repeatMenuOpen, onDismissRequest = { repeatMenuOpen = false }) {
+                RepeatPreset.entries.forEach { mode ->
                     DropdownMenuItem(
-                        text = { Text("New group…") },
+                        text = { Text(mode.label) },
+                        leadingIcon = if (repeat == mode) {
+                            { Icon(Icons.Rounded.Check, null) }
+                        } else {
+                            null
+                        },
                         onClick = {
-                            listMenuOpen = false
-                            newListOpen = true
+                            selectRepeat(mode)
+                            repeatMenuOpen = false
                         },
                     )
                 }
+            }
+        }
+        if (repeat == RepeatPreset.WEEKLY) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                DayOfWeek.entries.forEach { day ->
+                    FilterChip(
+                        selected = anchor == day.value,
+                        onClick = { anchor = day.value },
+                        label = { Text(day.getDisplayName(TextStyle.NARROW, Locale.getDefault())) },
+                    )
+                }
+            }
+        }
+        if (repeat == RepeatPreset.MONTHLY) {
+            // Plain remember is enough: `anchor` is saveable, so a recreation
+            // re-seeds the slider from the restored day-of-month.
+            val monthSlider = remember {
+                SliderState(value = anchor.toFloat(), steps = 29, trackRange = 1f..31f)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Slider(
+                    state = monthSlider,
+                    onValueChange = { v ->
+                        monthSlider.value = v
+                        anchor = v.roundToInt()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Text("day $anchor", modifier = Modifier.padding(start = 12.dp))
+            }
+        }
+
+        // Group: same full-width dropdown treatment.
+        Box {
+            FullWidthPill(
+                "Group",
+                lists.firstOrNull { it.id == listId }?.name ?: "Choose group",
+                expanded = listMenuOpen,
+            ) { listMenuOpen = true }
+            DropdownMenu(expanded = listMenuOpen, onDismissRequest = { listMenuOpen = false }) {
+                lists.forEach { l ->
+                    DropdownMenuItem(
+                        text = { Text(l.name) },
+                        leadingIcon = if (listId == l.id) {
+                            { Icon(Icons.Rounded.Check, null) }
+                        } else {
+                            null
+                        },
+                        onClick = {
+                            listId = l.id
+                            listMenuOpen = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("New group…") },
+                    onClick = {
+                        listMenuOpen = false
+                        newListOpen = true
+                    },
+                )
             }
         }
     }
