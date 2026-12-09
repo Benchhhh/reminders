@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Reminder::class, ReminderList::class], version = 2, exportSchema = true)
+@Database(entities = [Reminder::class, ReminderList::class], version = 3, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class RemindMeDatabase : RoomDatabase() {
 
@@ -25,9 +25,17 @@ abstract class RemindMeDatabase : RoomDatabase() {
             }
         }
 
+        /** v3: nullable link from "Scheduled" preview rows to the repeating reminder
+         *  they mirror. NULL for every pre-existing row. */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN mirrorOf INTEGER DEFAULT NULL")
+            }
+        }
+
         fun build(context: Context): RemindMeDatabase =
             Room.databaseBuilder(context, RemindMeDatabase::class.java, "remindme.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

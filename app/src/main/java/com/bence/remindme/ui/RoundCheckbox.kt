@@ -98,12 +98,13 @@ fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
             )
             Canvas(Modifier.fillMaxSize()) {
                 if (progress > 0f) {
-                    // Material check proportions, placed dead-centre in the 28dp disc
-                    // (elbow just below centre, long arm into the upper right).
+                    // Material check proportions, optically centred in the disc: the
+                    // stroke bbox sits dead-centre and both arms have equal reach class
+                    // (1:2.1), so neither end crowds the rounded corner it points at.
                     val path = Path().apply {
-                        moveTo(size.width * 0.20f, size.height * 0.50f)
+                        moveTo(size.width * 0.20f, size.height * 0.52f)
                         lineTo(size.width * 0.40f, size.height * 0.69f)
-                        lineTo(size.width * 0.82f, size.height * 0.32f)
+                        lineTo(size.width * 0.80f, size.height * 0.31f)
                     }
                     val length = PathMeasure().apply { setPath(path, false) }.length
                     drawPath(

@@ -28,4 +28,8 @@ data class Reminder(
     /** Absolute instant until which firing is deferred; cleared once it elapses. */
     val snoozedUntil: Long? = null,
     val done: Boolean = false,
+    /** Set on inert "Scheduled" preview rows: id of the repeating reminder this mirrors.
+     *  Mirrors never arm alarms, never advance on their own, and are re-derived by the
+     *  owner's writes (see RemindMeRepository.syncMirror). */
+    val mirrorOf: Long? = null,
 )

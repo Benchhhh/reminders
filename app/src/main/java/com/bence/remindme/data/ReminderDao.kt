@@ -21,6 +21,7 @@ interface ReminderDao {
 
     @Query(
         "SELECT * FROM reminders WHERE done = 0 AND nextTriggerAt IS NOT NULL " +
+            "AND mirrorOf IS NULL " +
             "ORDER BY nextTriggerAt ASC LIMIT :limit"
     )
     suspend fun upcoming(limit: Int): List<Reminder>
@@ -42,4 +43,13 @@ interface ReminderDao {
 
     @Query("UPDATE reminders SET nextTriggerAt = :at, snoozedUntil = NULL WHERE id = :id")
     suspend fun updateNextTrigger(id: Long, at: Long?)
+
+    @Query("SELECT * FROM reminders WHERE mirrorOf = :ownerId LIMIT 1")
+    suspend fun mirrorOf(ownerId: Long): Reminder?
+
+    @Query("DELETE FROM reminders WHERE mirrorOf = :ownerId")
+    suspend fun deleteMirrorsOf(ownerId: Long)
+
+    @Query("SELECT COUNT(*) FROM reminders WHERE listId = :listId")
+    suspend fun countInList(listId: Long): Int
 }

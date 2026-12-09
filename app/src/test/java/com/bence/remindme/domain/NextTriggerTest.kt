@@ -108,4 +108,21 @@ class NextTriggerTest {
         assertEquals(30, after.minute)
         assertEquals(ZoneOffset.ofHours(1), after.offset)
     }
+
+    /** "Scheduled" preview pattern: compute twice — the second pass takes the first
+     *  occurrence as the reference "now", yielding the occurrence after it. */
+    @Test
+    fun dailyPreviewIsTheOccurrenceAfterTheNextOne() {
+        val r = reminder(LocalDateTime.of(2025, 1, 1, 9, 0), RepeatPreset.DAILY)
+        val next = NextTrigger.compute(r, at(2026, 11, 6, 20, 0))!!
+        val preview = NextTrigger.compute(r, Instant.ofEpochMilli(next).atZone(zone))
+        assertEquals(instant(2026, 11, 8, 9, 0), preview)
+    }
+
+    @Test
+    fun oneTimeRepeatingNoneYieldsNoPreview() {
+        val r = reminder(LocalDateTime.of(2026, 11, 7, 9, 0), RepeatPreset.NONE)
+        val next = NextTrigger.compute(r, at(2026, 11, 6, 20, 0))!!
+        assertNull(NextTrigger.compute(r, Instant.ofEpochMilli(next).atZone(zone)))
+    }
 }

@@ -119,9 +119,10 @@ fun ReminderRow(
                 // Pass null (not an empty lambda): M3 counts a non-null slot as an
                 // overline line, which re-types the row ThreeLine and anchors all
                 // content to the top, leaving a dead band under it.
-                if (listName.isEmpty()) null else {
-                    { Text(listName, style = MaterialTheme.typography.labelSmall) }
-                },
+                (reminder.mirrorOf?.let { "Preview" } ?: listName.takeIf { it.isNotEmpty() })
+                    ?.let { label ->
+                        { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    },
             supportingContent = {
                 Text(
                     text = when {

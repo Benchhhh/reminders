@@ -16,6 +16,9 @@ class ReminderScheduler(private val context: Context) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
 
     fun schedule(reminder: Reminder) {
+        // Previews in the "Scheduled" group are inert by definition — this is the single
+        // choke point that guarantees no code path can ever arm an alarm for one.
+        if (reminder.mirrorOf != null) return
         val at = reminder.nextTriggerAt ?: return
         val pi = fireIntent(reminder.id)
         // USE_EXACT_ALARM is declared in the manifest, so this normally passes;
