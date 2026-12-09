@@ -68,7 +68,7 @@ fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     LaunchedEffect(checked) {
         if (hasToggled) {
             bounce.snapTo(0.8f)
-            bounce.animateTo(1f, spring(dampingRatio = 0.3f, stiffness = 600f))
+            bounce.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 650f))
         } else {
             hasToggled = true
         }

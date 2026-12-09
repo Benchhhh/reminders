@@ -90,8 +90,8 @@ fun HomeScreen(
     LaunchedEffect(searchActive) { if (searchActive) searchFocus.requestFocus() }
     val pillEnd by animateDpAsState(
         if (searchActive) 16.dp else 132.dp, // 132 = Large FAB (96) + its margin (16) + gap (20)
-        // Underdamped spring: the pill overshoots a touch and settles.
-        spring(dampingRatio = 0.35f, stiffness = 240f),
+        // Gentle spring: a small overshoot, then settles fast.
+        spring(dampingRatio = 0.62f, stiffness = 420f),
         label = "searchPillEnd",
     )
 
@@ -289,7 +289,7 @@ private fun SearchPill(
     val pressed by pillSource.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
         if (pressed) 0.96f else 1f,
-        spring(dampingRatio = 0.4f, stiffness = 400f),
+        spring(dampingRatio = 0.65f, stiffness = 550f),
         label = "searchPillPress",
     )
     Surface(
@@ -308,7 +308,7 @@ private fun SearchPill(
         Row(
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .animateContentSize(spring(dampingRatio = 0.45f, stiffness = 300f)),
+                .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 420f)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

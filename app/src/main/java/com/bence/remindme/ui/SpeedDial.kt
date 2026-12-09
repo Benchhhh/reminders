@@ -58,12 +58,12 @@ fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit) {
     val pressed by interactionSource.collectIsPressedAsState()
     val morph by animateFloatAsState(
         targetValue = if (open) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.32f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
         label = "fab-shape-morph",
     )
     val pressScale by animateFloatAsState(
         targetValue = if (pressed) 0.88f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f),
+        animationSpec = spring(dampingRatio = 0.6f),
         label = "fab-press-scale",
     )
 
@@ -110,7 +110,7 @@ fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit) {
         ) {
             val rotation by animateFloatAsState(
                 targetValue = if (open) 90f else 0f,
-                animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
+                animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
                 label = "fab-icon-rotation",
             )
             Icon(

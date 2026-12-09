@@ -76,7 +76,7 @@ fun ReminderRow(
     // 1 = parked. Mildly underdamped so it overshoots a hair and settles.
     val enter = remember { Animatable(if (growIn) 0f else 1f) }
     LaunchedEffect(enter) {
-        if (growIn) enter.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 300f))
+        if (growIn) enter.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 420f))
     }
 
     AnimatedVisibility(
