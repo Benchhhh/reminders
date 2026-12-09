@@ -14,8 +14,8 @@ android {
         applicationId = "com.bence.remindme"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.2.14"
+        versionCode = 16
+        versionName = "0.2.15"
     }
 
     buildTypes {

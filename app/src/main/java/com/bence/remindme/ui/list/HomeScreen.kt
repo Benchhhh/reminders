@@ -99,6 +99,7 @@ fun HomeScreen(
     onListPin: (ReminderList) -> Unit,
     onListDelete: (ReminderList) -> Unit,
     onListReorder: (List<Long>) -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val searching = state.query.isNotBlank()
@@ -128,7 +129,11 @@ fun HomeScreen(
                 enter = scaleIn(motion.fastEffectsSpec()) + fadeIn(motion.fastEffectsSpec()),
                 exit = scaleOut(motion.fastEffectsSpec()) + fadeOut(motion.fastEffectsSpec()),
             ) {
-                SpeedDialFab(onNewGroup = onNewGroup, onNewReminder = onAdd)
+                SpeedDialFab(
+                    onNewGroup = onNewGroup,
+                    onNewReminder = onAdd,
+                    onSettings = onOpenSettings,
+                )
             }
         },
     ) { _ ->

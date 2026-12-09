@@ -39,12 +39,16 @@ import com.bence.remindme.data.Reminder
 import com.bence.remindme.ui.edit.ReminderEditor
 import com.bence.remindme.ui.list.HomeScreen
 import com.bence.remindme.ui.list.ListDetailScreen
+import com.bence.remindme.ui.settings.SettingsScreen
 import kotlinx.coroutines.launch
 
 /** Screen beneath the editor overlay: the home tab, or one group's detail. */
 private sealed interface Dest {
     data object Home : Dest
+
     data class ListDetail(val listId: Long) : Dest
+
+    data object Settings : Dest
 }
 
 /**
@@ -107,6 +111,10 @@ fun RemindMeApp(app: RemindMeApplication) {
                     onListPin = vm::togglePin,
                     onListDelete = vm::deleteList,
                     onListReorder = vm::reorderLists,
+                    onOpenSettings = {
+                        forward = true
+                        dest = Dest.Settings
+                    },
                 )
                 is Dest.ListDetail -> {
                     val list = state.lists.firstOrNull { it.id == target.listId }
@@ -132,6 +140,15 @@ fun RemindMeApp(app: RemindMeApplication) {
                             onToggleCompleted = vm::toggleCompleted,
                         )
                     }
+                }
+
+                Dest.Settings -> {
+                    SettingsScreen(
+                        onBack = {
+                            forward = false
+                            dest = Dest.Home
+                        },
+                    )
                 }
             }
         }

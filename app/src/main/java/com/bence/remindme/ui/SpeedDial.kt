@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DateRange
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LargeFloatingActionButton
@@ -51,7 +52,7 @@ import kotlin.math.roundToInt
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit) {
+fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit, onSettings: () -> Unit) {
     var open by rememberSaveable { mutableStateOf(false) }
     val motion = MaterialTheme.motionScheme
     val interactionSource = remember { MutableInteractionSource() }
@@ -68,6 +69,20 @@ fun SpeedDialFab(onNewGroup: () -> Unit, onNewReminder: () -> Unit) {
     )
 
     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        AnimatedVisibility(
+            visible = open,
+            label = "speed-dial-settings",
+            enter = slideInVertically(motion.slowSpatialSpec<IntOffset>()) { it } +
+                fadeIn(motion.fastEffectsSpec()) +
+                scaleIn(motion.fastEffectsSpec(), initialScale = 0.85f),
+            exit = fadeOut(motion.fastEffectsSpec()) +
+                slideOutVertically(motion.fastSpatialSpec<IntOffset>()) { it },
+        ) {
+            SpeedDialItem(Icons.Rounded.Settings, "Settings") {
+                open = false
+                onSettings()
+            }
+        }
         AnimatedVisibility(
             visible = open,
             label = "speed-dial-group",
