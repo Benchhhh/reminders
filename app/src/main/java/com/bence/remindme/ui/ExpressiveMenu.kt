@@ -86,9 +86,13 @@ fun ExpressiveMenuItem(
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 550f),
         label = "menuScale",
     )
+    // Content color follows the pill: while selected/pressed the label sits on a
+    // tertiaryContainer (or errorContainer) fill, so it must use that container's on-color,
+    // otherwise a pale onSecondaryContainer label ghosts against the tinted pill.
     val contentColor = when {
+        destructive && active -> scheme.onErrorContainer
         destructive -> scheme.error
-        selected -> scheme.onSecondaryContainer
+        active -> scheme.onTertiaryContainer
         else -> scheme.onSurface
     }
     CompositionLocalProvider(LocalContentColor provides contentColor) {
