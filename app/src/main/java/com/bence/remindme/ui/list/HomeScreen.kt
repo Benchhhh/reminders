@@ -260,7 +260,10 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(
                         start = 16.dp,
-                        end = pillEnd,
+                        // The open/close spring overshoots: on its way to 16dp pillEnd
+                        // dips ~20dp below zero, and negative padding is a hard crash.
+                        // Clamp so the bounce just hugs the screen edge.
+                        end = pillEnd.coerceAtLeast(0.dp),
                         bottom = 16.dp, // Box already consumed the nav bar
                     ),
             )
