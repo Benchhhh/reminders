@@ -1,5 +1,6 @@
 package com.bence.remindme.ui.list
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,9 @@ fun ListDetailScreen(
     onDelete: (Long) -> Unit,
     onToggleCompleted: () -> Unit,
 ) {
+    // Hardware/gesture back returns Home instead of exiting the app.
+    BackHandler(onBack = onBack)
+
     val upcoming = state.upcoming.filter { it.listId == list.id }
     val completed = state.completed.filter { it.listId == list.id }
     val accent = listColor(list.colorIndex)

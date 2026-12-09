@@ -1,10 +1,12 @@
 package com.bence.remindme.ui
 
+import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.bence.remindme.data.RemindMeRepository
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.data.ReminderList
+import com.bence.remindme.ui.settings.BarStyle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +17,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
+class RemindersViewModel(
+    private val repo: RemindMeRepository,
+    private val prefs: SharedPreferences,
+) : ViewModel() {
 
     data class UiState(
         val upcoming: List<Reminder> = emptyList(),
@@ -42,6 +47,21 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
     private val filters = MutableStateFlow(Filters())
     private val motion = MutableStateFlow(Motion())
     private val motionJobs = mutableMapOf<Long, Job>()
+
+    // — user settings (persisted) -------------------------------------------
+
+    /** Look of the "Today" bar; stored by enum name, unknown values fall back. */
+    private val barStyleFlow = MutableStateFlow(
+        runCatching {
+            BarStyle.valueOf(prefs.getString(KEY_BAR_STYLE, BarStyle.Wavy.name) ?: BarStyle.Wavy.name)
+        }.getOrDefault(BarStyle.Wavy),
+    )
+    val barStyle: StateFlow<BarStyle> = barStyleFlow
+
+    fun setBarStyle(style: BarStyle) {
+        prefs.edit().putString(KEY_BAR_STYLE, style.name).apply()
+        barStyleFlow.value = style
+    }
 
     /**
      * Filtering is client-side on purpose: family-sized datasets, zero query plumbing.
@@ -135,5 +155,6 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
     private companion object {
         const val COMPLETE_HOLD_MS = 3_000L
         const val EXIT_MS = 400L
+        const val KEY_BAR_STYLE = "bar_style"
     }
 }

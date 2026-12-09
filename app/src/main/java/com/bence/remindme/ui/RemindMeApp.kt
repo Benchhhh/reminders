@@ -1,6 +1,7 @@
 package com.bence.remindme.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -59,9 +60,15 @@ private sealed interface Dest {
 @Composable
 fun RemindMeApp(app: RemindMeApplication) {
     val vm: RemindersViewModel = viewModel(factory = viewModelFactory {
-        initializer { RemindersViewModel(app.repository) }
+        initializer {
+            RemindersViewModel(
+                app.repository,
+                app.getSharedPreferences("settings", Context.MODE_PRIVATE),
+            )
+        }
     })
     val state by vm.state.collectAsStateWithLifecycle()
+    val barStyle by vm.barStyle.collectAsStateWithLifecycle()
 
     RequestNotificationPermission()
 
@@ -115,6 +122,7 @@ fun RemindMeApp(app: RemindMeApplication) {
                         forward = true
                         dest = Dest.Settings
                     },
+                    barStyle = barStyle,
                 )
                 is Dest.ListDetail -> {
                     val list = state.lists.firstOrNull { it.id == target.listId }
@@ -148,6 +156,8 @@ fun RemindMeApp(app: RemindMeApplication) {
                             forward = false
                             dest = Dest.Home
                         },
+                        barStyle = barStyle,
+                        onBarStyle = vm::setBarStyle,
                     )
                 }
             }

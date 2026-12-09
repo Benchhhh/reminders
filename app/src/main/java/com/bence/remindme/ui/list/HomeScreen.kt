@@ -32,6 +32,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -52,6 +53,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,6 +69,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.bence.remindme.data.ReminderList
+import com.bence.remindme.ui.settings.BarStyle
 import com.bence.remindme.ui.ListEditorDialog
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -100,6 +103,7 @@ fun HomeScreen(
     onListDelete: (ReminderList) -> Unit,
     onListReorder: (List<Long>) -> Unit,
     onOpenSettings: () -> Unit,
+    barStyle: BarStyle,
 ) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val searching = state.query.isNotBlank()
@@ -179,8 +183,8 @@ fun HomeScreen(
 
                 if (!searching) {
                     // M3 Expressive wavy bar: how far the day has travelled toward the
-                    // next due reminder (see [NextDueWavy]).
-                    item { NextDueWavy(state.upcoming) }
+                    // next due reminder (see [NextDueBar]).
+                    item { NextDueBar(state.upcoming, barStyle) }
                 }
 
                 if (searching) {
@@ -467,13 +471,15 @@ private fun SearchPill(
 }
 
 /**
- * M3 Expressive wavy bar under "Today": how close the next due reminder is. Determinate —
- * the day's travel from midnight toward the next trigger (full once it is due/overdue).
- * Hidden entirely when nothing is pending.
+ * Bar under "Today": how close the next due reminder is. The day's travel from midnight
+ * toward the next trigger (full once it is due/overdue). Hidden when nothing is pending
+ * or when the user chose Off. The wavy variant animates its offset every frame (the
+ * emulator pays for that; real GPUs barely notice), the line variant stays inert.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun NextDueWavy(upcoming: List<Reminder>) {
+private fun NextDueBar(upcoming: List<Reminder>, style: BarStyle) {
+    if (style == BarStyle.Off) return
     val due = upcoming.mapNotNull { it.nextTriggerAt }.minOrNull() ?: return
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -485,10 +491,16 @@ private fun NextDueWavy(upcoming: List<Reminder>) {
     val dayStart = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
     val span = (due - dayStart).coerceAtLeast(60_000L)
     val frac = ((now - dayStart).toFloat() / span).coerceIn(0f, 1f)
-    LinearWavyProgressIndicator(
-        progress = { frac },
-        modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 8.dp),
-    )
+    val barModifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 8.dp)
+    when (style) {
+        BarStyle.Wavy -> LinearWavyProgressIndicator(progress = { frac }, modifier = barModifier)
+        BarStyle.Line -> LinearProgressIndicator(
+            progress = { frac },
+            modifier = barModifier,
+            strokeCap = StrokeCap.Round,
+        )
+        BarStyle.Off -> Unit
+    }
 }
 
 @Composable
