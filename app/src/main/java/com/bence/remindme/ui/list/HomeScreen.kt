@@ -1,13 +1,17 @@
 package com.bence.remindme.ui.list
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -72,6 +77,7 @@ fun HomeScreen(
     onOpenList: (Long) -> Unit,
     onEdit: (Reminder) -> Unit,
     onComplete: (Long) -> Unit,
+    onUncheck: (Long) -> Unit,
     onDelete: (Long) -> Unit,
     onQuery: (String) -> Unit,
     onToggleCompleted: () -> Unit,
@@ -83,7 +89,8 @@ fun HomeScreen(
     LaunchedEffect(searchActive) { if (searchActive) searchFocus.requestFocus() }
     val pillEnd by animateDpAsState(
         if (searchActive) 16.dp else 132.dp, // 132 = Large FAB (96) + its margin (16) + gap (20)
-        motion.fastSpatialSpec(),
+        // Underdamped spring: the pill overshoots a touch and settles.
+        spring(dampingRatio = 0.35f, stiffness = 240f),
         label = "searchPillEnd",
     )
 
@@ -152,7 +159,12 @@ fun HomeScreen(
                         ReminderRow(
                             reminder = r,
                             listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
+                            modifier = Modifier.animateItem(),
+                            checked = r.done || r.id in state.pendingDone,
+                            leaving = r.id in state.exiting,
+                            growIn = r.id in state.justCompleted,
                             onComplete = { onComplete(r.id) },
+                            onUncheck = { onUncheck(r.id) },
                             onEdit = { onEdit(r) },
                             onDelete = { onDelete(r.id) },
                         )
@@ -170,7 +182,12 @@ fun HomeScreen(
                         ReminderRow(
                             reminder = r,
                             listName = "",
+                            modifier = Modifier.animateItem(),
+                            checked = r.done || r.id in state.pendingDone,
+                            leaving = r.id in state.exiting,
+                            growIn = r.id in state.justCompleted,
                             onComplete = { onComplete(r.id) },
+                            onUncheck = { onUncheck(r.id) },
                             onEdit = { onEdit(r) },
                             onDelete = { onDelete(r.id) },
                         )
@@ -196,7 +213,11 @@ fun HomeScreen(
                                 ReminderRow(
                                     reminder = r,
                                     listName = state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty(),
+                                    modifier = Modifier.animateItem(),
+                                    leaving = r.id in state.exiting,
+                                    growIn = r.id in state.justCompleted,
                                     onComplete = {},
+                                    onUncheck = { onUncheck(r.id) },
                                     onEdit = { onEdit(r) },
                                     onDelete = { onDelete(r.id) },
                                 )
@@ -251,13 +272,31 @@ private fun SearchPill(
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
 ) {
+    // Springy press: the pill dips while your finger is down, springs back on release.
+    val pillSource = remember { MutableInteractionSource() }
+    val pressed by pillSource.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.96f else 1f,
+        spring(dampingRatio = 0.4f, stiffness = 400f),
+        label = "searchPillPress",
+    )
     Surface(
-        modifier = modifier.clickable(enabled = !active, onClick = onActivate),
+        modifier = modifier
+            .scale(pressScale)
+            .clickable(
+                interactionSource = pillSource,
+                indication = null,
+                enabled = !active,
+                onClick = onActivate,
+            ),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
+        // Height grows smoothly when the query wraps to more lines.
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .animateContentSize(spring(dampingRatio = 0.45f, stiffness = 300f)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -270,7 +309,6 @@ private fun SearchPill(
                 BasicTextField(
                     value = query,
                     onValueChange = onQuery,
-                    singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),

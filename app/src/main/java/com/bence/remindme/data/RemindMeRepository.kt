@@ -65,6 +65,17 @@ class RemindMeRepository(
         refreshWidget()
     }
 
+    /** Un-complete: back to upcoming, next trigger recomputed and alarm re-armed. */
+    suspend fun restore(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        val next = NextTrigger.compute(r, ZonedDateTime.now())
+        val stored = r.copy(done = false, nextTriggerAt = next, snoozedUntil = null)
+        reminders.update(stored)
+        scheduler.cancel(id)
+        if (next != null) scheduler.schedule(stored)
+        refreshWidget()
+    }
+
     suspend fun snooze(id: Long, minutes: Long = SNOOZE_MINUTES) = io {
         val r = reminders.byId(id) ?: return@io
         val at = System.currentTimeMillis() + minutes * 60_000L

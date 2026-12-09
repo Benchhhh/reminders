@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.bence.remindme.data.RemindMeRepository
 import com.bence.remindme.data.Reminder
 import com.bence.remindme.data.ReminderList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,11 +23,25 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
         val lists: List<ReminderList> = emptyList(),
         val query: String = "",
         val showCompleted: Boolean = false,
+        /** Ticked but not yet written — show checked, keep in place. */
+        val pendingDone: Set<Long> = emptySet(),
+        /** Playing the shrink-out; row leaves the section when the write lands. */
+        val exiting: Set<Long> = emptySet(),
+        /** Grew in this session — replay the grow-in if the section recomposes. */
+        val justCompleted: Set<Long> = emptySet(),
+    )
+
+    private data class Motion(
+        val pending: Set<Long> = emptySet(),
+        val exiting: Set<Long> = emptySet(),
+        val justDone: Set<Long> = emptySet(),
     )
 
     private data class Filters(val query: String = "", val showCompleted: Boolean = false)
 
     private val filters = MutableStateFlow(Filters())
+    private val motion = MutableStateFlow(Motion())
+    private val motionJobs = mutableMapOf<Long, Job>()
 
     /**
      * Filtering is client-side on purpose: family-sized datasets, zero query plumbing.
@@ -37,7 +53,8 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
         repo.observeCompleted(),
         repo.observeLists(),
         filters,
-    ) { upcoming, completed, lists, f ->
+        motion,
+    ) { upcoming, completed, lists, f, mo ->
         UiState(
             upcoming = upcoming.filter { r ->
                 f.query.isBlank() ||
@@ -48,6 +65,9 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
             lists = lists,
             query = f.query,
             showCompleted = f.showCompleted,
+            pendingDone = mo.pending,
+            exiting = mo.exiting,
+            justCompleted = mo.justDone,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
@@ -58,10 +78,50 @@ class RemindersViewModel(private val repo: RemindMeRepository) : ViewModel() {
     fun setQuery(value: String) = filters.update { it.copy(query = value) }
     fun toggleCompleted() = filters.update { it.copy(showCompleted = !it.showCompleted) }
 
+    // region completion choreography
+
+    /** Tick: optimistic check, hold [COMPLETE_HOLD_MS], shrink out, then the write lands. */
+    fun complete(id: Long) {
+        if (motionJobs.containsKey(id)) return
+        motion.update { it.copy(pending = it.pending + id) }
+        motionJobs[id] = viewModelScope.launch {
+            delay(COMPLETE_HOLD_MS)
+            motion.update { it.copy(exiting = it.exiting + id) }
+            delay(EXIT_MS)
+            repo.complete(id)
+            motion.update { m ->
+                m.copy(pending = m.pending - id, exiting = m.exiting - id, justDone = m.justDone + id)
+            }
+            motionJobs.remove(id)
+        }
+    }
+
+    /** Untick: cancels an in-flight completion, or shrinks a completed row back to upcoming. */
+    fun uncheck(id: Long) {
+        motionJobs.remove(id)?.let { job ->
+            job.cancel()
+            motion.update { m -> m.copy(pending = m.pending - id, exiting = m.exiting - id) }
+            return
+        }
+        motionJobs[id] = viewModelScope.launch {
+            motion.update { m -> m.copy(exiting = m.exiting + id, justDone = m.justDone - id) }
+            delay(EXIT_MS)
+            repo.restore(id)
+            motion.update { it.copy(exiting = it.exiting - id) }
+            motionJobs.remove(id)
+        }
+    }
+
+    // endregion
+
     fun save(reminder: Reminder) = viewModelScope.launch { repo.save(reminder) }
-    fun complete(id: Long) = viewModelScope.launch { repo.complete(id) }
     fun delete(id: Long) = viewModelScope.launch { repo.delete(id) }
 
     fun createList(name: String, colorIndex: Int, onCreated: (Long) -> Unit) =
         viewModelScope.launch { onCreated(repo.createList(name, colorIndex)) }
+
+    private companion object {
+        const val COMPLETE_HOLD_MS = 3_000L
+        const val EXIT_MS = 400L
+    }
 }

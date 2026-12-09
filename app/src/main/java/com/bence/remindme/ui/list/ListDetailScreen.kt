@@ -37,6 +37,7 @@ fun ListDetailScreen(
     onAdd: () -> Unit,
     onEdit: (Reminder) -> Unit,
     onComplete: (Long) -> Unit,
+    onUncheck: (Long) -> Unit,
     onDelete: (Long) -> Unit,
     onToggleCompleted: () -> Unit,
 ) {
@@ -85,7 +86,12 @@ fun ListDetailScreen(
                 ReminderRow(
                     reminder = r,
                     listName = "",
+                    modifier = Modifier.animateItem(),
+                    checked = r.done || r.id in state.pendingDone,
+                    leaving = r.id in state.exiting,
+                    growIn = r.id in state.justCompleted,
                     onComplete = { onComplete(r.id) },
+                    onUncheck = { onUncheck(r.id) },
                     onEdit = { onEdit(r) },
                     onDelete = { onDelete(r.id) },
                 )
@@ -101,7 +107,11 @@ fun ListDetailScreen(
                         ReminderRow(
                             reminder = r,
                             listName = "",
+                            modifier = Modifier.animateItem(),
+                            leaving = r.id in state.exiting,
+                            growIn = r.id in state.justCompleted,
                             onComplete = {},
+                            onUncheck = { onUncheck(r.id) },
                             onEdit = { onEdit(r) },
                             onDelete = { onDelete(r.id) },
                         )

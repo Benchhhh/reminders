@@ -99,6 +99,7 @@ fun RemindMeApp(app: RemindMeApplication) {
                     },
                     onEdit = { openEditor(it, null) },
                     onComplete = vm::complete,
+                    onUncheck = vm::uncheck,
                     onDelete = vm::delete,
                     onQuery = vm::setQuery,
                     onToggleCompleted = vm::toggleCompleted,
@@ -122,6 +123,7 @@ fun RemindMeApp(app: RemindMeApplication) {
                             onAdd = { openEditor(null, target.listId) },
                             onEdit = { openEditor(it, null) },
                             onComplete = vm::complete,
+                            onUncheck = vm::uncheck,
                             onDelete = vm::delete,
                             onToggleCompleted = vm::toggleCompleted,
                         )
