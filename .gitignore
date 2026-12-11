@@ -10,6 +10,6 @@ captures/
 *.keystore
 !debug.keystore
 out/
-
+*.jks
 # build logs
 *.log
