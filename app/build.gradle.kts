@@ -6,12 +6,12 @@ plugins {
 }
 
 android {
-    namespace = "com.bence.remindme"
+    namespace = "com.material.reminder"
     compileSdk = 37
     compileSdkMinor = 1
 
     defaultConfig {
-        applicationId = "com.bence.remindme"
+        applicationId = "com.material.reminder"
         minSdk = 26
         targetSdk = 36
         versionCode = 19

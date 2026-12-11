@@ -1,0 +1,514 @@
+package com.material.reminder.data
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.material.reminder.domain.NextTrigger
+import com.material.reminder.notifications.Notifier
+import com.material.reminder.notifications.ReminderScheduler
+import com.material.reminder.widget.ReminderWidget
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.time.ZonedDateTime
+
+/**
+ * Single owner of every write. Invariants:
+ * - Room is the source of truth; AlarmManager, notifications and the widget are caches.
+ * - Non-repeating reminders are single items: their [Reminder.nextTriggerAt] comes from
+ *   the wall-clock plan via [NextTrigger].
+ * - Repeating reminders are instance groups ([Reminder.groupId]): exactly one live
+ *   instance at a time; each next instance is chained forward from the checked-off
+ *   instance's own date ([NextTrigger.after] through [nextOccurrence]), never from the
+ *   wall clock, and the series ends at [Reminder.endsAt].
+ */
+class RemindMeRepository(
+    private val context: Context,
+    private val db: RemindMeDatabase,
+    private val scheduler: ReminderScheduler,
+) {
+    private val reminders = db.reminderDao()
+    private val lists = db.listDao()
+
+    // region reads
+
+    fun observeUpcoming() = reminders.observeUpcoming()
+    fun observeCompleted() = reminders.observeCompleted()
+    fun observeLists() = lists.observeAll()
+    suspend fun upcomingSnapshot(limit: Int) = reminders.upcoming(limit)
+
+    // endregion
+
+    // region mutations
+
+    /** First-run seed so there is always at least one list to attach reminders to. */
+    suspend fun ensureDefaultList() = io {
+        if (lists.all().isEmpty()) lists.insert(ReminderList(name = DEFAULT_LIST))
+    }
+
+    /**
+     * The row the editor should actually open: a "Scheduled" preview opens the series
+     * owner it mirrors, so tapping a preview configures the real repeating series
+     * instead of promoting the copy.
+     */
+    suspend fun editTarget(id: Long): Reminder? = io {
+        val r = reminders.byId(id) ?: return@io null
+        r.mirrorOf?.let { reminders.byId(it) } ?: r
+    }
+
+    suspend fun save(reminder: Reminder): Long = io {
+        // localTime == 0 is the editor's "no date and no time picked" sentinel:
+        // the reminder is stored without a trigger — no alarm, no notification.
+        val next = if (reminder.done || reminder.localTime <= 0L) null
+        else NextTrigger.compute(reminder, ZonedDateTime.now())
+        // An explicit editor save always yields a real reminder: saving a "Scheduled"
+        // preview promotes it (it keeps its time, gains a real alarm, and the owner
+        // immediately re-derives a fresh preview below).
+        val promotedFrom = reminder.mirrorOf
+        var stored = reminder.copy(nextTriggerAt = next, snoozedUntil = null, mirrorOf = null)
+        // The "Scheduled" group is system-hosted: a real reminder living there shows
+        // up right next to its own preview (duplicate rows). Redirect to a normal group.
+        val host = scheduledHostId()
+        if (host != null && stored.listId == host) {
+            stored = stored.copy(listId = normalListTarget()
+                ?: lists.insert(ReminderList(name = DEFAULT_LIST)))
+        }
+        val id = if (stored.id == 0L) reminders.insert(stored)
+        else {
+            reminders.update(stored)
+            stored.id
+        }
+        // A repeating row saved without a group becomes the root of its own instance group.
+        if (stored.repeat != RepeatPreset.NONE && stored.groupId == null) {
+            reminders.setGroupId(id, id)
+        }
+        scheduler.cancel(id)
+        if (next != null) scheduler.schedule(stored.copy(id = id))
+        syncMirror(id)
+        promotedFrom?.let { syncMirror(it) }
+        refreshWidget()
+        id
+    }
+
+    /**
+     * Completing a reminder. Repeating reminders are instance groups: ticking the row
+     * checks off that ONE occurrence — it lands in the completed section keeping the
+     * date it was due at — and the next instance of the group takes its place, dated
+     * by chaining the pattern forward from the checked instance (not from the wall
+     * clock). The chain stops once an occurrence would fall past the group's end date
+     * or the group is deleted. The DB writes happen in one transaction so a crash can
+     * never leave a completed instance without its successor.
+     */
+    suspend fun complete(id: Long) = io {
+        var r = reminders.byId(id) ?: return@io
+        if (r.mirrorOf != null) {
+            // Completing a "Scheduled" preview completes the schedule it belongs to;
+            // the preview is never consumed and the Scheduled group never empties out.
+            r = reminders.byId(r.mirrorOf ?: return@io) ?: return@io
+        }
+        if (r.repeat != RepeatPreset.NONE) {
+            val group = r.groupId ?: r.id
+            val occurredAt = r.nextTriggerAt ?: System.currentTimeMillis()
+            var child: Reminder? = null
+            db.withTransaction {
+                if (r.groupId == null) reminders.setGroupId(r.id, r.id)
+                reminders.update(
+                    r.copy(done = true, nextTriggerAt = occurredAt, snoozedUntil = null, groupId = group),
+                )
+                reminders.deleteMirrorsOf(r.id)
+                val next = nextOccurrence(r.copy(groupId = group), occurredAt)
+                if (next != null) {
+                    val proto = r.copy(
+                        id = 0,
+                        done = false,
+                        nextTriggerAt = next,
+                        snoozedUntil = null,
+                        mirrorOf = null,
+                        spawnedFrom = r.id,
+                        groupId = group,
+                    )
+                    child = proto.copy(id = reminders.insert(proto))
+                }
+            }
+            scheduler.cancel(r.id)
+            Notifier.dismiss(context, r.id)
+            val c = child
+            if (c != null) {
+                scheduler.schedule(c)
+                syncMirror(c.id)
+            } else {
+                // Series ended (end date passed): nothing pending, so no preview.
+                mirrorLock.withLock { pruneScheduled() }
+            }
+            refreshWidget()
+            return@io
+        }
+        // One-shot: done, disarm, drop its preview row, then retire the group if now empty.
+        reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null))
+        disarm(r.id)
+        mirrorLock.withLock {
+            reminders.deleteMirrorsOf(r.id)
+            pruneScheduled()
+        }
+        refreshWidget()
+    }
+
+    /**
+     * Un-complete. Repeating groups: the unticked instance re-enters the group at its
+     * own (chronological) position and takes over from whatever row the group currently
+     * shows as next up — the current active instance is retired so the group always has
+     * exactly one live item. Later occurrences are not pre-generated: they are chained
+     * forward again from the re-entered instance as the user ticks through. One-shots:
+     * back to upcoming with their trigger recomputed and the alarm re-armed.
+     */
+    suspend fun restore(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        if (r.mirrorOf != null) return@io // previews are never completed; nothing to restore
+        if (r.repeat != RepeatPreset.NONE) {
+            val group = r.groupId ?: r.id
+            if (r.groupId == null) reminders.setGroupId(r.id, r.id)
+            reminders.activeInstances(group).filter { it.id != r.id }.forEach { other ->
+                scheduler.cancel(other.id)
+                Notifier.dismiss(context, other.id)
+                reminders.deleteMirrorsOf(other.id)
+                reminders.delete(other)
+            }
+            // The completed row kept its instance date; that IS its position in the
+            // group's timeline. (Pre-group rows may have lost it — fall back to the
+            // wall-clock projection, exactly like the old behavior.)
+            val due = r.nextTriggerAt ?: NextTrigger.compute(r, ZonedDateTime.now())
+            val stored = r.copy(done = false, nextTriggerAt = due, snoozedUntil = null, groupId = group)
+            reminders.update(stored)
+            scheduler.cancel(id)
+            // A re-entered past occurrence shows as overdue; only future dates arm alarms.
+            if (due != null && due > System.currentTimeMillis()) scheduler.schedule(stored)
+            syncMirror(id)
+            refreshWidget()
+            return@io
+        }
+        val next = NextTrigger.compute(r, ZonedDateTime.now())
+        val stored = r.copy(done = false, nextTriggerAt = next, snoozedUntil = null)
+        reminders.update(stored)
+        scheduler.cancel(id)
+        if (next != null) scheduler.schedule(stored)
+        syncMirror(id)
+        refreshWidget()
+    }
+
+    suspend fun snooze(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        if (r.mirrorOf != null) return@io // previews never arm alarms
+        val at = System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L
+        val updated = r.copy(nextTriggerAt = at, snoozedUntil = at)
+        reminders.update(updated)
+        scheduler.schedule(updated)
+        Notifier.dismiss(context, id)
+        syncMirror(id)
+        refreshWidget()
+    }
+
+    /** Called by [com.material.reminder.notifications.ReminderReceiver] when an alarm fires. */
+    suspend fun fire(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        if (r.mirrorOf != null) return@io // previews never fire; belt on the braces
+        Notifier.showReminder(context, r)
+        if (r.repeat == RepeatPreset.NONE) {
+            val next = NextTrigger.compute(r.copy(snoozedUntil = null), ZonedDateTime.now())
+            if (next == null) {
+                reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null))
+            } else {
+                reminders.updateNextTrigger(id, next)
+                scheduler.schedule(r.copy(nextTriggerAt = next))
+            }
+        } else {
+            // Chain catch-up: step forward from THIS instance's date (never skipping
+            // ahead of what the user still has to tick off), past already-held dates,
+            // and stop dead at the end date. A row that already carries a date chains
+            // ONLY through the chain — falling back to the wall clock here would jump
+            // past the end date.
+            val next = catchUp(r, r.nextTriggerAt, System.currentTimeMillis())
+            if (next == null) {
+                // Series ran out while the phone was off: leave the last instance for
+                // the user to tick off, but keep nothing armed.
+                reminders.updateNextTrigger(id, null)
+            } else {
+                reminders.updateNextTrigger(id, next)
+                scheduler.schedule(r.copy(nextTriggerAt = next))
+            }
+        }
+        syncMirror(id)
+        refreshWidget()
+    }
+
+    suspend fun delete(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        disarm(id)
+        reminders.delete(r)
+        mirrorLock.withLock {
+            reminders.deleteMirrorsOf(id)
+            pruneScheduled()
+        }
+        refreshWidget()
+    }
+
+    suspend fun createList(name: String, colorIndex: Int = 0): Long = io {
+        val pos = (lists.all().maxOfOrNull { it.position } ?: -1) + 1
+        lists.insert(ReminderList(name = name, colorIndex = colorIndex, position = pos))
+    }
+
+    /** Save from the long-press menu's "Edit": rename + recolor in place. */
+    suspend fun editList(id: Long, name: String, colorIndex: Int) = io {
+        lists.rename(id, name, colorIndex)
+    }
+
+    /** Deep copy of a group — renamed with "(n)", slotted right below the original —
+     *  plus every reminder it holds, with alarms armed for the copies. */
+    suspend fun duplicateList(id: Long) = io {
+        val dupIds = mutableListOf<Long>()
+        db.withTransaction {
+            val all = lists.all()
+            val src = all.firstOrNull { it.id == id } ?: return@withTransaction
+            val copy = src.copy(
+                id = 0,
+                name = nextDuplicateName(all.map { it.name }, src.name),
+                pinned = false,
+            )
+            val newId = lists.insert(copy)
+            val order = all.toMutableList()
+            order.add(order.indexOfFirst { it.id == id } + 1, copy.copy(id = newId))
+            order.forEachIndexed { i, l -> lists.setPosition(l.id, i) }
+            val now = ZonedDateTime.now()
+            // Mirrors are derived data — never copy them (their owners get fresh ones).
+            reminders.all().filter { it.listId == id && it.mirrorOf == null }.forEach { r ->
+                val next = if (r.done) null else NextTrigger.compute(r, now)
+                // A copy starts a brand-new group of its own — never shares the
+                // original's instance chain.
+                val saved = r.copy(
+                    id = 0, listId = newId, nextTriggerAt = next, groupId = null, spawnedFrom = null,
+                )
+                val newRid = reminders.insert(saved)
+                if (saved.repeat != RepeatPreset.NONE) reminders.setGroupId(newRid, newRid)
+                if (next != null) scheduler.schedule(saved.copy(id = newRid))
+                if (saved.repeat != RepeatPreset.NONE) dupIds += newRid
+            }
+        }
+        // Outside the transaction, so the mirror lock is never taken while holding a
+        // SQLite write lock — every path keeps the same lock ordering.
+        dupIds.forEach { syncMirror(it) }
+        refreshWidget()
+    }
+
+    suspend fun setPinned(id: Long, pinned: Boolean) = io {
+        lists.setPinned(id, pinned)
+    }
+
+    /** Persist a Move: ids in their new top-to-bottom order. Lists missing from
+     *  [orderedIds] are appended, and every position is renumbered so gaps left by
+     *  earlier partial writes heal themselves. */
+    suspend fun reorderLists(orderedIds: List<Long>) = io {
+        db.withTransaction {
+            val all = lists.all()
+            val known = orderedIds.filter { id -> all.any { it.id == id } }
+            val order = known + all.filter { it.id !in known }.map { it.id }
+            order.forEachIndexed { i, id -> lists.setPosition(id, i) }
+        }
+    }
+
+    suspend fun deleteList(list: ReminderList) = io {
+        mirrorLock.withLock {
+            reminders.all().filter { it.listId == list.id }.forEach {
+                disarm(it.id)
+                reminders.delete(it)
+                reminders.deleteMirrorsOf(it.id) // previews of these owners live in "Scheduled"
+            }
+            pruneScheduled()
+        }
+        lists.delete(list)
+        refreshWidget()
+    }
+
+    /** The list holding next-occurrence previews; created on first use and re-created
+     *  if the user deleted or renamed it. */
+    private suspend fun ensureScheduledList(): Long {
+        scheduledHostId()?.let { return it }
+        val pos = (lists.all().maxOfOrNull { it.position } ?: -1) + 1
+        return lists.insert(ReminderList(name = SCHEDULED_LIST, position = pos))
+    }
+
+    /** Drop the auto-created "Scheduled" group once it holds nothing. Caller holds [mirrorLock]. */
+    private suspend fun pruneScheduled() {
+        scheduledHostId()?.takeIf { reminders.countInList(it) == 0 }?.let { host ->
+            lists.all().firstOrNull { l -> l.id == host }?.let { lists.delete(it) }
+        }
+    }
+
+    /** Row id of the system-hosted "Scheduled" group, or null when it does not exist. */
+    private suspend fun scheduledHostId(): Long? =
+        lists.all().firstOrNull { it.name == SCHEDULED_LIST }?.id
+
+    // Serializes preview read-modify-writes: fire() runs on its own scope and can race
+    // a user save; without this both could insert a mirror for the same owner.
+    private val mirrorLock = Mutex()
+
+    /**
+     * Moves real (non-preview) rows out of the system-hosted "Scheduled" group.
+     * Pre-fix editors allowed creating reminders directly in it, which displayed the
+     * item next to its own preview. Idempotent self-heal; runs on app start and boot.
+     */
+    suspend fun healScheduledHost() = io {
+        val host = lists.all().firstOrNull { it.name == SCHEDULED_LIST } ?: return@io
+        val strays = reminders.all().filter { it.listId == host.id && it.mirrorOf == null }
+        if (strays.isEmpty()) return@io
+        val target = normalListTarget() ?: lists.insert(ReminderList(name = "Reminders"))
+        strays.forEach {
+            reminders.update(it.copy(listId = target))
+            syncMirror(it.id) // its next occurrence keeps appearing under "Scheduled"
+        }
+        refreshWidget()
+    }
+
+    /** First sane group for a redirected reminder: 'Reminders', else lowest-id non-host. */
+    private suspend fun normalListTarget(): Long? {
+        val all = lists.all()
+        return all.firstOrNull { it.name == "Reminders" }?.id
+            ?: all.filter { it.name != SCHEDULED_LIST }.minByOrNull { it.id }?.id
+    }
+
+    /**
+     * Next occurrence of group [r]'s pattern strictly after [baseAt] (epoch-milli),
+     * derived by chain arithmetic from that instant — never from the wall clock. Dates
+     * the group already holds (completed or active instances) are skipped so the
+     * timeline never duplicates an occurrence, and the search stops once [Reminder.endsAt]
+     * is passed. Null = the group has no further instance (series over / non-repeating).
+     */
+    private suspend fun nextOccurrence(r: Reminder, baseAt: Long): Long? {
+        if (r.repeat == RepeatPreset.NONE) return null
+        var candidate = NextTrigger.after(r, baseAt)
+        while (candidate != null) {
+            val c = candidate
+            if (r.endsAt != null && c > r.endsAt) return null
+            if (reminders.occurrenceCount(r.groupId ?: r.id, c) == 0) return c
+            candidate = NextTrigger.after(r, c)
+        }
+        return null
+    }
+
+    /**
+     * Keep the inert "Scheduled" preview for repeating reminder [ownerId]: it mirrors the
+     * owner's CURRENTLY pending [Reminder.nextTriggerAt] verbatim, so the Scheduled row
+     * always shows the date of the next upcoming occurrence — including right after a
+     * completion swap, where the fresh instance's trigger is what the preview re-derives
+     * to. Previews never arm alarms (enforced in [ReminderScheduler.schedule]) and never
+     * advance on their own — every owner write re-derives them; a non-repeating or
+     * completed owner has none. Callers must already be on the IO dispatcher.
+     */
+    private suspend fun syncMirror(ownerId: Long) = mirrorLock.withLock {
+        val r = reminders.byId(ownerId) ?: return@withLock
+        val existing = reminders.mirrorOf(ownerId)
+        // Defensive: an owner living inside the host group would duplicate itself
+        // (itself + its own preview). healScheduledHost relocates such rows at launch;
+        // until then keep the host showing only the real row and drop the preview.
+        val hostId = lists.all().firstOrNull { it.name == SCHEDULED_LIST }?.id
+        if (hostId != null && r.listId == hostId) {
+            existing?.let { m ->
+                scheduler.cancel(m.id)
+                reminders.delete(m)
+            }
+            return@withLock
+        }
+        val after = if (r.done || r.repeat == RepeatPreset.NONE) null else r.nextTriggerAt
+        if (after == null) {
+            existing?.let { reminders.delete(it) }
+            pruneScheduled()
+            return@withLock
+        }
+        val listId = ensureScheduledList()
+        if (existing != null) {
+            reminders.update(
+                existing.copy(
+                    title = r.title, notes = r.notes, listId = listId, localTime = after,
+                    zoneId = r.zoneId, nextTriggerAt = after, snoozedUntil = null, done = false,
+                ),
+            )
+        } else {
+            reminders.insert(
+                Reminder(
+                    title = r.title, notes = r.notes, listId = listId, localTime = after,
+                    zoneId = r.zoneId, nextTriggerAt = after, mirrorOf = ownerId,
+                ),
+            )
+        }
+    }
+
+    /** Rebuild pass after boot — idempotent. */
+    suspend fun rescheduleAll() = io {
+        healScheduledHost()
+        val now = ZonedDateTime.now()
+        val nowMs = now.toInstant().toEpochMilli()
+        reminders.all().filter { !it.done && it.mirrorOf == null }.forEach { r ->
+            var next = NextTrigger.compute(r, now)
+            if (r.repeat != RepeatPreset.NONE) {
+                // Same chain catch-up as fire(): advance instance-by-instance from the
+                // stored date; stop at the end date instead of jumping past it. A row
+                // already disarmed to NULL is an ENDED series — the wall-clock
+                // projection must not resurrect it.
+                next = r.nextTriggerAt?.let { start ->
+                    var e: Long? = start
+                    while (e != null && e <= nowMs) e = nextOccurrence(r, e)
+                    e
+                }
+            }
+            if (next != null) {
+                reminders.updateNextTrigger(r.id, next)
+                scheduler.schedule(r.copy(nextTriggerAt = next))
+            } else if (r.repeat != RepeatPreset.NONE) {
+                reminders.updateNextTrigger(r.id, null) // series ended while the phone was off
+            }
+            if (r.repeat != RepeatPreset.NONE) syncMirror(r.id)
+        }
+        mirrorLock.withLock { pruneScheduled() } // heal any list left empty by a crash/older build
+        refreshWidget()
+    }
+
+    // endregion
+
+    /** Cancel a reminder's alarm and any live notification. */
+    private fun disarm(id: Long) {
+        scheduler.cancel(id)
+        Notifier.dismiss(context, id)
+    }
+
+    /** Advance a repeating row instance-by-instance from [startMs] until its next
+     *  trigger is past [nowMs]. Returns that trigger, or null when the series ends.
+     *  A null [startMs] (a disarmed/ended series) stays null — the wall clock must
+     *  not resurrect an ended series. Shared by [fire] and [rescheduleAll]. */
+    private suspend fun catchUp(r: Reminder, startMs: Long?, nowMs: Long): Long? {
+        var e = startMs
+        while (e != null && e <= nowMs) e = nextOccurrence(r, e)
+        return e
+    }
+
+    private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun refreshWidget() {
+        // Repainting a widget must never break a data mutation, so failures are swallowed.
+        widgetScope.launch {
+            try {
+                ReminderWidget.updateAll(context)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    companion object {
+        const val SNOOZE_MINUTES = 15L
+        const val SCHEDULED_LIST = "Scheduled"
+        /** Name of the first-run list seeded when the database has no lists. */
+        const val DEFAULT_LIST = "Reminders"
+    }
+}
