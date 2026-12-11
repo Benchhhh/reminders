@@ -13,3 +13,6 @@ out/
 *.jks
 # build logs
 *.log
+
+# release keystores
+*.jks

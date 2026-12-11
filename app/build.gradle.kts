@@ -1,9 +1,22 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.ksp)
     alias(libs.plugins.room)
 }
+
+// Release signing lives in local.properties (git-ignored). If the four
+// release.* entries are absent, the release build stays unsigned — so other
+// clones still build, they just can't sign.
+val releaseProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+val releaseSigningReady = listOf(
+    "release.storeFile", "release.storePassword", "release.keyAlias", "release.keyPassword"
+).all { releaseProps.getProperty(it) != null }
 
 android {
     namespace = "com.material.reminder"
@@ -18,11 +31,27 @@ android {
         versionName = "0.3.1"
     }
 
+    signingConfigs {
+        if (releaseSigningReady) {
+            create("release") {
+                storeFile = file(releaseProps.getProperty("release.storeFile"))
+                storePassword = releaseProps.getProperty("release.storePassword")
+                keyAlias = releaseProps.getProperty("release.keyAlias")
+                keyPassword = releaseProps.getProperty("release.keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Referencing an empty signing config fails validateSigningRelease,
+            // so only attach it when the credentials are actually present.
+            if (releaseSigningReady) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 
