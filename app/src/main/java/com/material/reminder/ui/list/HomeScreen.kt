@@ -1,5 +1,6 @@
 package com.material.reminder.ui.list
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
@@ -16,8 +17,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -55,6 +61,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,6 +120,18 @@ fun HomeScreen(
     val motion = MaterialTheme.motionScheme
     val searchFocus = remember { FocusRequester() }
     LaunchedEffect(searchActive) { if (searchActive) searchFocus.requestFocus() }
+    // Back (gesture, hardware key) collapses the pill instead of leaving the app —
+    // inside the "home" destination this callback wins over the NavHost pop.
+    BackHandler(enabled = searchActive) { searchActive = false }
+    // While the keyboard is up the system spends the back gesture on hiding it and
+    // never calls back into the app, so watch the keyboard: once it drops, collapse
+    // the pill too — same as clicking outside it.
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    var imeWasUp by remember { mutableStateOf(false) }
+    LaunchedEffect(imeBottom > 0) {
+        if (imeWasUp && imeBottom == 0 && searchActive) searchActive = false
+        imeWasUp = imeBottom > 0
+    }
     // Long-press context menu over a group row + the dialogs/sheet it opens.
     var listMenu by remember { mutableStateOf<ListMenuAnchor?>(null) }
     var editTarget by remember { mutableStateOf<ReminderList?>(null) }
@@ -155,17 +174,20 @@ fun HomeScreen(
             LocalDate.now().format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
         }
 
-        // safeDrawingPadding consumes status/nav bars first so imePadding adds only
-        // the keyboard height on top — without this the pill double-counts the nav
-        // bar and floats a bar's-height too high above the keyboard.
-        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        // True edge-to-edge scroll (like the system Settings): the list spans the
+        // whole window and slides UNDER the transparent status/nav bars; insets only
+        // shape its contentPadding. imePadding lifts the viewport above the keyboard
+        // (the IME inset already spans the nav region, so no extra nav padding here).
+        val barInsets = WindowInsets.statusBars.asPaddingValues()
+        val navInsets = WindowInsets.navigationBars.asPaddingValues()
+        Box(Modifier.fillMaxSize()) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().imePadding(),
                 contentPadding = PaddingValues(
                     start = 12.dp,
                     end = 12.dp,
-                    top = 12.dp,
-                    bottom = 112.dp, // clears pill + dial, both flush at the bottom now
+                    top = barInsets.calculateTopPadding() + 12.dp,
+                    bottom = navInsets.calculateBottomPadding() + 112.dp, // clears pill + dial
                 ),
                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
             ) {
@@ -313,6 +335,8 @@ fun HomeScreen(
                 modifier = Modifier
                     .align(if (leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
                     .fillMaxWidth()
+                    .safeDrawingPadding()
+                    .imePadding()
                     .padding(
                         // The open/close spring overshoots: on its way to 16dp clearance
                         // dips ~20dp below zero, and negative padding is a hard crash.

@@ -55,4 +55,8 @@ data class Reminder(
     /** Inclusive end of a repeating series (epoch-milli of the last allowed moment,
      *  23:59:59.999 local on the end date in [zoneId]); NULL = never ends on its own. */
     val endsAt: Long? = null,
+    /** Epoch-milli when this row was completed — the auto-delete countdown start
+     *  ([AutoDeleteWindow]). NULL while not done; cleared on un-complete so a row
+     *  re-added to the completed section restarts the window at the configured length. */
+    val completedAt: Long? = null,
 )

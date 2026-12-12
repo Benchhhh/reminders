@@ -7,7 +7,7 @@ import java.util.Locale
 
 val RepeatPreset.label: String
     get() = when (this) {
-        RepeatPreset.NONE -> "Once"
+        RepeatPreset.NONE -> "None"
         RepeatPreset.DAILY -> "Daily"
         RepeatPreset.WEEKDAYS -> "Weekdays"
         RepeatPreset.WEEKENDS -> "Weekends"

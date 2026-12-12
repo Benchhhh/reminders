@@ -1,6 +1,7 @@
 package com.material.reminder.ui
 
 import android.content.SharedPreferences
+import com.material.reminder.data.AutoDeleteWindow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.material.reminder.data.RemindMeRepository
@@ -54,8 +55,9 @@ class RemindersViewModel(
     /** Look of the "Today" bar; stored by enum name, unknown values fall back. */
     private val barStyleFlow = MutableStateFlow(
         runCatching {
-            BarStyle.valueOf(prefs.getString(KEY_BAR_STYLE, BarStyle.Wavy.name) ?: BarStyle.Wavy.name)
-        }.getOrDefault(BarStyle.Wavy),
+            // New installs start on the plain line; Wavy stays opt-in via Settings.
+            BarStyle.valueOf(prefs.getString(KEY_BAR_STYLE, BarStyle.Line.name) ?: BarStyle.Line.name)
+        }.getOrDefault(BarStyle.Line),
     )
     val barStyle: StateFlow<BarStyle> = barStyleFlow
 
@@ -80,6 +82,24 @@ class RemindersViewModel(
     fun setShapeIds(on: Boolean) {
         prefs.edit().putBoolean(KEY_SHAPE_IDS, on).apply()
         accessibilityFlow.value = accessibilityFlow.value.copy(shapeIds = on)
+    }
+
+    /** Auto-delete window for completed reminders; stored by enum name, falls back to OFF. */
+    private val autoDeleteFlow = MutableStateFlow(
+        AutoDeleteWindow.fromName(prefs.getString(AutoDeleteWindow.PREF_KEY, null)),
+    )
+    val autoDelete: StateFlow<AutoDeleteWindow> = autoDeleteFlow
+
+    fun setAutoDelete(window: AutoDeleteWindow) {
+        prefs.edit().putString(AutoDeleteWindow.PREF_KEY, window.name).apply()
+        autoDeleteFlow.value = window
+        if (window.days > 0) {
+            // Sweep right away so rows already past the new window vanish without
+            // waiting for the periodic worker.
+            viewModelScope.launch {
+                repo.pruneExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
+            }
+        }
     }
 
     /**

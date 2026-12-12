@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Reminder::class, ReminderList::class], version = 6, exportSchema = true)
+@Database(entities = [Reminder::class, ReminderList::class], version = 7, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class RemindMeDatabase : RoomDatabase() {
 
@@ -87,6 +87,15 @@ abstract class RemindMeDatabase : RoomDatabase() {
             }
         }
 
+        /** v7: auto-delete countdown start for completed rows. Rows already sitting
+         *  completed when the upgrade runs start their window at upgrade time. */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN completedAt INTEGER DEFAULT NULL")
+                db.execSQL("UPDATE reminders SET completedAt = strftime('%s','now') * 1000 WHERE done = 1")
+            }
+        }
+
         @Volatile
         private var instance: RemindMeDatabase? = null
 
@@ -101,6 +110,7 @@ abstract class RemindMeDatabase : RoomDatabase() {
                 )
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                        MIGRATION_6_7,
                     )
                     .build()
                     .also { instance = it }

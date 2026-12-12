@@ -123,11 +123,12 @@ fun ReminderEditor(
     }
 
     // Date and time are each optional. The half that stays unset falls back for the
-    // schedule math: no time -> midnight of the picked day; no date -> today.
+    // schedule math: no time -> 9:00am on the picked day (a sane morning default,
+    // not midnight); no date -> today.
     // When NEITHER is picked the reminder saves with the localTime 0 sentinel:
     // no trigger, no alarm, no notification.
     val date = epochDay?.let { LocalDate.ofEpochDay(it) } ?: LocalDate.now()
-    val time = minuteOfDay?.let { LocalTime.of(it / 60, it % 60) } ?: LocalTime.MIDNIGHT
+    val time = minuteOfDay?.let { LocalTime.of(it / 60, it % 60) } ?: LocalTime.of(9, 0)
     val hasSchedule = epochDay != null || minuteOfDay != null
 
     // A date that doesn't sit on the schedule is never an error: the repeat engine
@@ -160,6 +161,13 @@ fun ReminderEditor(
             customMask = 0
         }
         repeat = mode
+        // A series needs a real start: if neither date nor time was picked, choosing
+        // a repeat mode seeds the default schedule (today at 9:00) instead of letting
+        // the save silently produce a "No scheduled time" reminder that never fires.
+        if (mode != RepeatPreset.NONE && epochDay == null && minuteOfDay == null) {
+            epochDay = LocalDate.now().toEpochDay()
+            minuteOfDay = 9 * 60
+        }
         // Re-seed the anchor from the picked date so "Weekly" means the shown weekday.
         when (mode) {
             RepeatPreset.WEEKLY -> anchor = date.dayOfWeek.value
@@ -181,9 +189,9 @@ fun ReminderEditor(
     Column(
         modifier = Modifier
             .imePadding()
-            // Full-height form: the sheet then spans the screen, so the drag handle
-            // and the whole form sit high instead of floating mid-screen.
-            .fillMaxHeight()
+            // ~70% of the screen: the handle and form sit high enough to show every
+            // field, but the dimmed home stays visible above the sheet.
+            .fillMaxHeight(0.7f)
             .verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -204,9 +212,9 @@ fun ReminderEditor(
                             title = title.trim(),
                             notes = notes.trim(),
                             listId = listId,
-                            localTime = if (hasSchedule)
+                            localTime = if (hasSchedule || repeat != RepeatPreset.NONE)
                                 LocalDateTime.of(date, time).toInstant(ZoneOffset.UTC).toEpochMilli()
-                            else 0L, // no date, no time: reminder without a notification
+                            else 0L, // no date, no time, no repeat: reminder without a notification
                             zoneId = zoneForSave,
                             repeat = repeat,
                             repeatAnchor = if (repeat == RepeatPreset.CUSTOM) customMask else anchor,
@@ -237,9 +245,13 @@ fun ReminderEditor(
 
         FullWidthPill(
             "Date",
+            // With only a time picked the schedule math falls back to today anyway —
+            // show that date instead of a misleading "Not set".
             epochDay?.let {
                 LocalDate.ofEpochDay(it).format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
-            } ?: "Not set",
+            } ?: if (minuteOfDay != null) {
+                date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+            } else "Not set",
         ) { showDatePicker = true }
         FullWidthPill(
             "Time",
@@ -432,8 +444,10 @@ fun ReminderEditor(
 
     if (showTimePicker) {
         val state = rememberTimePickerState(
-            initialHour = minuteOfDay?.let { it / 60 } ?: LocalTime.now().hour,
-            initialMinute = minuteOfDay?.let { it % 60 } ?: LocalTime.now().minute,
+            // Date-only reminders land at 9:00am — open the wheel there so the
+            // default is visible and adjustable, not whatever the clock says.
+            initialHour = minuteOfDay?.let { it / 60 } ?: 9,
+            initialMinute = minuteOfDay?.let { it % 60 } ?: 0,
             is24Hour = true,
         )
         // Expressive variant: vibrant scroll wheel instead of the analog dial.
@@ -442,7 +456,7 @@ fun ReminderEditor(
             confirmButton = {
                 Row {
                     // Explicit way back to "no time picked" (reminder then fires at
-                    // midnight of its date, or stays silent if no date either).
+                    // 9:00am of its date, or stays silent if no date either).
                     TextButton(onClick = {
                         minuteOfDay = null
                         showTimePicker = false

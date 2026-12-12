@@ -64,4 +64,10 @@ interface ReminderDao {
 
     @Query("SELECT COUNT(*) FROM reminders WHERE listId = :listId")
     suspend fun countInList(listId: Long): Int
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 1 AND completedAt IS NOT NULL " +
+            "AND completedAt <= :cutoff"
+    )
+    suspend fun expiredCompleted(cutoff: Long): List<Reminder>
 }

@@ -1,6 +1,5 @@
 package com.material.reminder.ui.settings
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.material.reminder.data.AutoDeleteWindow
 import com.material.reminder.ui.ExpressiveMenuItem
 import com.material.reminder.ui.list.SectionHeader
 
@@ -46,11 +46,11 @@ fun SettingsScreen(
     accessibility: AccessibilityPrefs,
     onLeftHanded: (Boolean) -> Unit,
     onShapeIds: (Boolean) -> Unit,
+    autoDelete: AutoDeleteWindow,
+    onAutoDelete: (AutoDeleteWindow) -> Unit,
 ) {
-    // Hardware/gesture back returns Home instead of exiting the app.
-    BackHandler(onBack = onBack)
-
     var barDialog by remember { mutableStateOf(false) }
+    var autoDeleteDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -65,7 +65,14 @@ fun SettingsScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp)) {
-            SettingsGroup("General")
+            SettingsGroup("General") {
+                SettingsRow(
+                    title = "Auto delete completed",
+                    support = "Removes checked-off reminders after the chosen period",
+                    value = autoDelete.label,
+                    onClick = { autoDeleteDialog = true },
+                )
+            }
             SectionDivider()
             SettingsGroup("Appearance") {
                 SettingsRow(
@@ -109,6 +116,17 @@ fun SettingsScreen(
                 barDialog = false
             },
             onDismiss = { barDialog = false },
+        )
+    }
+
+    if (autoDeleteDialog) {
+        AutoDeleteDialog(
+            current = autoDelete,
+            onPick = {
+                onAutoDelete(it)
+                autoDeleteDialog = false
+            },
+            onDismiss = { autoDeleteDialog = false },
         )
     }
 }
@@ -207,6 +225,31 @@ private fun BarStyleDialog(
                         label = style.label,
                         selected = style == current,
                         onClick = { onPick(style) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Same expressive choice dialog for the auto-delete window (Off / 7 days / 30 days). */
+@Composable
+private fun AutoDeleteDialog(
+    current: AutoDeleteWindow,
+    onPick: (AutoDeleteWindow) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    BasicAlertDialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) {
+                AutoDeleteWindow.entries.forEach { window ->
+                    ExpressiveMenuItem(
+                        label = window.label,
+                        selected = window == current,
+                        onClick = { onPick(window) },
                     )
                 }
             }

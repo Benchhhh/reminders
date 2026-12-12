@@ -27,8 +27,8 @@ android {
         applicationId = "com.material.reminder"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.3.1"
+        versionCode = 21
+        versionName = "0.4.0"
     }
 
     signingConfigs {
@@ -87,4 +87,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    // On-device tests run inside the real app process (repository + Room singleton).
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

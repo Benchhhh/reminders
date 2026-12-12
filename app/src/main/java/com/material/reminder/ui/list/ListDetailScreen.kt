@@ -1,6 +1,9 @@
 package com.material.reminder.ui.list
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -24,8 +27,11 @@ import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
@@ -47,9 +53,6 @@ fun ListDetailScreen(
     onDelete: (Long) -> Unit,
     onToggleCompleted: () -> Unit,
 ) {
-    // Hardware/gesture back returns Home instead of exiting the app.
-    BackHandler(onBack = onBack)
-
     val upcoming = state.upcoming.filter { it.listId == list.id }
     val completed = state.completed.filter { it.listId == list.id }
 
@@ -84,7 +87,23 @@ fun ListDetailScreen(
             // The system-hosted "Scheduled" group fills itself with previews of the
             // repeating groups; adding directly there would duplicate them.
             if (list.name != RemindMeRepository.SCHEDULED_LIST) {
-                LargeFloatingActionButton(onClick = onAdd) {
+                // Same press squash as the home SpeedDialFab (0.88 on a spring), without
+                // its shape morph or Add→Close glyph swap: this FAB acts immediately.
+                val interactionSource = remember { MutableInteractionSource() }
+                val pressed by interactionSource.collectIsPressedAsState()
+                val pressScale by animateFloatAsState(
+                    targetValue = if (pressed) 0.88f else 1f,
+                    animationSpec = spring(dampingRatio = 0.6f),
+                    label = "fab-press-scale",
+                )
+                LargeFloatingActionButton(
+                    onClick = onAdd,
+                    interactionSource = interactionSource,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    },
+                ) {
                     Icon(Icons.Rounded.Add, contentDescription = "New reminder")
                 }
             }

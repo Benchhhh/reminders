@@ -4,14 +4,15 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,17 +27,22 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.ExperimentalComposeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -50,6 +56,7 @@ import com.material.reminder.ui.list.HomeScreen
 import com.material.reminder.ui.list.ListDetailScreen
 import com.material.reminder.ui.settings.LocalAccessibility
 import com.material.reminder.ui.settings.SettingsScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Screen beneath the editor overlay: the home tab, or one group's detail. */
@@ -65,7 +72,7 @@ private sealed interface Dest {
  * App shell: permission gate, then home tab ⇄ group detail (horizontal push) with the
  * editor in an Expressive modal bottom sheet. Transitions use the Expressive motion scheme.
  */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalComposeApi::class)
 @Composable
 fun RemindMeApp(app: RemindMeApplication) {
     val vm: RemindersViewModel = viewModel(factory = viewModelFactory {
@@ -79,11 +86,11 @@ fun RemindMeApp(app: RemindMeApplication) {
     val state by vm.state.collectAsStateWithLifecycle()
     val barStyle by vm.barStyle.collectAsStateWithLifecycle()
     val accessibility by vm.accessibility.collectAsStateWithLifecycle()
+    val autoDelete by vm.autoDelete.collectAsStateWithLifecycle()
 
     RequestNotificationPermission()
 
     var dest by remember { mutableStateOf<Dest>(Dest.Home) }
-    var forward by remember { mutableStateOf(true) } // drives push/pop slide direction
     var editing by remember { mutableStateOf<Reminder?>(null) }
     var editorPresetListId by remember { mutableStateOf<Long?>(null) }
     var editorOpen by remember { mutableStateOf(false) }
@@ -103,90 +110,191 @@ fun RemindMeApp(app: RemindMeApplication) {
         editScope.launch { openEditor(vm.editTarget(reminder.id) ?: reminder, null) }
     }
 
+    // Predictive back for the non-home pages: the gesture drives the SAME two
+    // Animatables the open/close animation uses — pageShift/homeShift are the
+    // ONLY values the layer lambdas ever read (branching inside graphicsLayer
+    // proved unreliable: the Home layer froze at its parked offset mid-gesture
+    // while the override branch ran in logs). Every gesture event snaps both
+    // to the finger (page p*w, home (p-1)*w — side by side). Commit just sets
+    // dest=Home, so LaunchedEffect animates from the finger position the rest
+    // of the way — IDENTICAL to the back-arrow close, by construction.
+    // Releasing early eases both layers back to (0, -w). First, cancelled and
+    // repeated gestures all share these same paths.
+    val backScope = rememberCoroutineScope()
+    var pageWidthPx by remember { mutableStateOf(0) }
+    // Home is ONE permanent layer now — navigation never recomposes it, so its
+    // internal animations (reminder rows growing in, bars) run once and simply
+    // stay put when we come back, instead of replaying at the gesture handoff.
+    // Its side-by-side resting offset lives here: 0 = visible, -pageWidth =
+    // parked off-screen left while a page covers the screen.
+    val homeShift = remember { Animatable(0f) }
+    // The page layer is manual too (no AnimatedContent — its implicit transitions
+    // proved uncontrollable here): it renders `shownPage` and slides between 0
+    // (covering the screen) and pageWidthPx (parked off-screen right), Home's
+    // resting offset in mirror image. One LaunchedEffect drives open and close;
+    // the back gesture snaps these SAME two Animatables to the finger, so every
+    // exit — arrow, gesture commit, gesture cancel — shares one set of paths.
+    var shownPage by remember { mutableStateOf<Dest?>(null) }
+    val pageShift = remember { Animatable(0f) }
+    // Explicit 400ms easing — deliberately NOT the motion-scheme spring: measured,
+    // the slowSpatial spring crosses ~95% of a full-width slide in under 100ms
+    // (invisible pop), while 400ms matches the predictive-back fling duration the
+    // gesture commit already uses, so button and gesture look like one motion.
+    val shiftSpec = tween<Float>(400, easing = FastOutSlowInEasing)
+    LaunchedEffect(dest) {
+        val w = pageWidthPx.toFloat()
+        when (dest) {
+            Dest.Home -> {
+                launch { homeShift.animateTo(0f, shiftSpec) }
+                if (shownPage != null) {
+                    pageShift.animateTo(w, shiftSpec)
+                    shownPage = null
+                }
+            }
+
+            else -> {
+                if (shownPage == null) pageShift.snapTo(w)
+                shownPage = dest
+                // ListDetail's first composition+layout costs ~250ms on the main
+                // thread. Starting the slide immediately let that stall swallow
+                // ~90% of the animation clock, so the page appeared already at
+                // rest (the "pop"). Wait two frames — the new layer composes,
+                // measures and DRAWS (parked off-screen right) before either
+                // layer starts moving, so both slide through their whole path.
+                withFrameNanos { }
+                withFrameNanos { }
+                launch { homeShift.animateTo(-w, shiftSpec) }
+                pageShift.animateTo(0f, shiftSpec)
+            }
+        }
+    }
+    if (dest != Dest.Home) {
+        PredictiveBackHandler { progress ->
+            try {
+                progress.collect { backEvent ->
+                    val p = backEvent.progress
+                    val w = pageWidthPx.toFloat()
+                    pageShift.snapTo(p * w)
+                    homeShift.snapTo((p - 1f) * w)
+                }
+                // Commit: do NOT animate here — setting dest=Home runs the exact
+                // same close animation the back arrow runs, starting from the
+                // layers' current (finger) positions. Arrow and gesture are
+                // therefore one and the same motion, by construction.
+                dest = Dest.Home
+            } catch (cancelled: CancellationException) {
+                backScope.launch {
+                    launch { pageShift.animateTo(0f, shiftSpec) }
+                    launch { homeShift.animateTo(-pageWidthPx.toFloat(), shiftSpec) }
+                }
+                throw cancelled
+            }
+        }
+    }
+
     // Shape/position preferences reach every screen through one local — list badges
     // deep in the tree react without threading booleans everywhere.
+    @Composable
+    fun HomeDestination() {
+        HomeScreen(
+            state = state,
+            onAdd = { openEditor(null, null) },
+            onNewGroup = { newGroupOpen = true },
+            onOpenList = { id ->
+                dest = Dest.ListDetail(id)
+            },
+            onEdit = { openEditFor(it) },
+            onComplete = vm::complete,
+            onUncheck = vm::uncheck,
+            onDelete = vm::delete,
+            onQuery = vm::setQuery,
+            onToggleCompleted = vm::toggleCompleted,
+            onListRename = vm::editList,
+            onListDuplicate = vm::duplicateList,
+            onListPin = vm::togglePin,
+            onListDelete = vm::deleteList,
+            onListReorder = vm::reorderLists,
+            onOpenSettings = {
+                dest = Dest.Settings
+            },
+            barStyle = barStyle,
+            leftHanded = accessibility.leftHanded,
+        )
+    }
+
     CompositionLocalProvider(LocalAccessibility provides accessibility) {
     // Paint the root with the scheme background: the window theme is Light (white),
     // and the slide transition between screens exposes whatever sits behind the
     // animated layers — without this, that gap flashes white on every navigation.
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        val motion = MaterialTheme.motionScheme
-        AnimatedContent(
-            targetState = dest,
-            label = "destination",
-            transitionSpec = {
-                val dir = if (forward) 1 else -1
-                (slideInHorizontally(motion.slowSpatialSpec<IntOffset>()) { it * dir / 2 } +
-                    fadeIn(motion.fastEffectsSpec())) togetherWith
-                    (slideOutHorizontally(motion.slowSpatialSpec<IntOffset>()) { -it * dir / 2 } +
-                        fadeOut(motion.fastEffectsSpec()))
-            },
-        ) { target ->
-            when (target) {
-                Dest.Home -> HomeScreen(
-                    state = state,
-                    onAdd = { openEditor(null, null) },
-                    onNewGroup = { newGroupOpen = true },
-                    onOpenList = { id ->
-                        forward = true
-                        dest = Dest.ListDetail(id)
-                    },
-                    onEdit = { openEditFor(it) },
-                    onComplete = vm::complete,
-                    onUncheck = vm::uncheck,
-                    onDelete = vm::delete,
-                    onQuery = vm::setQuery,
-                    onToggleCompleted = vm::toggleCompleted,
-                    onListRename = vm::editList,
-                    onListDuplicate = vm::duplicateList,
-                    onListPin = vm::togglePin,
-                    onListDelete = vm::deleteList,
-                    onListReorder = vm::reorderLists,
-                    onOpenSettings = {
-                        forward = true
-                        dest = Dest.Settings
-                    },
-                    barStyle = barStyle,
-                    leftHanded = accessibility.leftHanded,
-                )
-                is Dest.ListDetail -> {
-                    val list = state.lists.firstOrNull { it.id == target.listId }
-                    if (list == null) {
-                        // The group vanished (deleted elsewhere) while we were looking at it.
-                        LaunchedEffect(target) {
-                            forward = false
-                            dest = Dest.Home
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+        .onSizeChanged { pageWidthPx = it.width }) {
+        // Home: the single permanent layer beneath everything — never recomposed
+        // by navigation, so its row grow-ins and bars animate once and hold.
+        // homeShift (shared with the page layer) parks it off-screen left while a
+        // page covers the screen and carries the side-by-side slide on open,
+        // close AND the back gesture — one set of Animatables, so every exit is
+        // the same motion by construction.
+        // NOTE the graphicsLayer comes BEFORE background: in a Modifier chain the
+        // layer only wraps what is drawn after it — putting background first left
+        // the opaque fill painting unmoved at full width while content slid,
+        // hiding the Home layer under a full-screen sheet of page background.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { translationX = homeShift.value },
+        ) { HomeDestination() }
+        // The page layer: manual, single, always the same composition — opening,
+        // closing (back arrow) and the predictive gesture all move THIS layer,
+        // so every exit looks identical by construction. It renders `shownPage`
+        // (set the moment a page opens, cleared after the closing fling finishes)
+        // and sits at pageShift.value — 0 covering, pageWidthPx off-screen right —
+        // which the back gesture snaps to the finger, same as Home's shift.
+        val page = shownPage
+        if (page != null) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { translationX = pageShift.value }
+                    // OPAQUE: the screens themselves paint no background, so a
+                    // translucent page layer let the Home layer show through its
+                    // gaps mid-slide — the "two screens merged" artifact.
+                    .background(MaterialTheme.colorScheme.background),
+            ) {
+                when (page) {
+                    Dest.Home -> Unit // Home is the permanent layer below
+
+                    is Dest.ListDetail -> {
+                        val list = state.lists.firstOrNull { it.id == page.listId }
+                        if (list == null) {
+                            // The group vanished (deleted elsewhere) while we were looking at it.
+                            LaunchedEffect(page) { dest = Dest.Home }
+                        } else {
+                            ListDetailScreen(
+                                list = list,
+                                state = state,
+                                onBack = { dest = Dest.Home },
+                                onAdd = { openEditor(null, page.listId) },
+                                onEdit = { openEditFor(it) },
+                                onComplete = vm::complete,
+                                onUncheck = vm::uncheck,
+                                onDelete = vm::delete,
+                                onToggleCompleted = vm::toggleCompleted,
+                            )
                         }
-                    } else {
-                        ListDetailScreen(
-                            list = list,
-                            state = state,
-                            onBack = {
-                                forward = false
-                                dest = Dest.Home
-                            },
-                            onAdd = { openEditor(null, target.listId) },
-                            onEdit = { openEditFor(it) },
-                            onComplete = vm::complete,
-                            onUncheck = vm::uncheck,
-                            onDelete = vm::delete,
-                            onToggleCompleted = vm::toggleCompleted,
+                    }
+
+                    Dest.Settings -> {
+                        SettingsScreen(
+                            onBack = { dest = Dest.Home },
+                            barStyle = barStyle,
+                            onBarStyle = vm::setBarStyle,
+                            accessibility = accessibility,
+                            onLeftHanded = vm::setLeftHanded,
+                            onShapeIds = vm::setShapeIds,
+                            autoDelete = autoDelete,
+                            onAutoDelete = vm::setAutoDelete,
                         )
                     }
-                }
-
-                Dest.Settings -> {
-                    SettingsScreen(
-                        onBack = {
-                            forward = false
-                            dest = Dest.Home
-                        },
-                        barStyle = barStyle,
-                        onBarStyle = vm::setBarStyle,
-                        accessibility = accessibility,
-                        onLeftHanded = vm::setLeftHanded,
-                        onShapeIds = vm::setShapeIds,
-                    )
                 }
             }
         }
@@ -204,13 +312,36 @@ fun RemindMeApp(app: RemindMeApplication) {
                 sheetScope.launch { sheetState.hide() }
                     .invokeOnCompletion { if (!sheetState.isVisible) editorOpen = false }
             }
+            // System back on the sheet: ModalBottomSheet lives in its own ComponentDialog
+            // window, and that window's dispatcher only ever holds M3's plain (no-animation)
+            // back callback — a compose PredictiveBackHandler written in the sheet content
+            // never receives the gesture (measured: zero events, sheet stays frozen while
+            // the system chevron shows). Fix: register our OWN OnBackAnimationCallback with
+            // a high priority on the DIALOG window's dispatcher (LocalView inside the sheet
+            // content). The system dispatches the whole gesture stream to the single
+            // highest-priority callback, so we get started/progressed/cancelled/invoked and
+            // can pull the sheet straight down with the finger (no shrinking). Commit runs
+            // the very same slide-down as drag-to-close; an early release eases back up.
+            // Below API 33 the callback API is absent, so M3's plain back-to-dismiss stays.
+            val backProgress = remember { Animatable(0f) }
+            var sheetHeightPx by remember { mutableStateOf(0) }
             ModalBottomSheet(
                 onDismissRequest = hideSheet,
                 sheetState = sheetState,
+                modifier = Modifier
+                    .onSizeChanged { sheetHeightPx = it.height }
+                    .graphicsLayer {
+                        translationY = backProgress.value * sheetHeightPx
+                    },
                 // Slimmer bar than the stock handle (which carries 16dp of vertical
                 // padding): the form starts higher up.
                 dragHandle = { CompactDragHandle() },
             ) {
+                SheetPredictiveBack(
+                    onProgress = { p -> sheetScope.launch { backProgress.snapTo(p) } },
+                    onCancel = { sheetScope.launch { backProgress.animateTo(0f, tween(200)) } },
+                    onCommit = hideSheet,
+                )
                 ReminderEditor(
                     original = editing,
                     presetListId = editorPresetListId,
@@ -233,7 +364,6 @@ fun RemindMeApp(app: RemindMeApplication) {
                 onConfirm = { name, colorIndex ->
                     newGroupOpen = false
                     vm.createList(name, colorIndex) { id ->
-                        forward = true
                         dest = Dest.ListDetail(id)
                     }
                 },
@@ -257,6 +387,38 @@ private fun CompactDragHandle() {
         shape = MaterialTheme.shapes.extraLarge,
     ) {
         Box(Modifier.size(width = 32.dp, height = 4.dp))
+    }
+}
+
+/**
+ * Predictive back for the editor sheet. ModalBottomSheet renders in its own
+ * ComponentDialog window with its own OnBackPressedDispatcher, so the app-root
+ * PredictiveBackHandler never sees gestures while the sheet is open (measured:
+ * zero events, sheet frozen while the system chevron shows). Registering inside
+ * the sheet content targets that dispatcher; being registered after the sheet's
+ * built-in plain handler makes ours the one that wins (last added is checked
+ * first). The compat animation methods (activity 1.8+) get the gesture stream
+ * on API 34+; below that, plain [handleOnBackPressed] still dismisses.
+ */
+@Composable
+private fun SheetPredictiveBack(
+    onProgress: (Float) -> Unit,
+    onCancel: () -> Unit,
+    onCommit: () -> Unit,
+) {
+    // Inside the sheet content, LocalView is under the ComponentDialog's decorView,
+    // so the view-tree owner resolves to the DIALOG's dispatcher (not the activity's).
+    val dispatcher = LocalView.current.findViewTreeOnBackPressedDispatcherOwner()?.onBackPressedDispatcher
+        ?: return
+    DisposableEffect(Unit) {
+        val callback = object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = onCommit()
+            override fun handleOnBackStarted(event: BackEventCompat) = onProgress(0f)
+            override fun handleOnBackProgressed(event: BackEventCompat) = onProgress(event.progress)
+            override fun handleOnBackCancelled() = onCancel()
+        }
+        dispatcher.addCallback(callback)
+        onDispose { callback.remove() }
     }
 }
 

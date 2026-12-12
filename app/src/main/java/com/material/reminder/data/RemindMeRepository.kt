@@ -76,6 +76,13 @@ class RemindMeRepository(
             stored = stored.copy(listId = normalListTarget()
                 ?: lists.insert(ReminderList(name = DEFAULT_LIST)))
         }
+        // Auto-delete countdown survives editor round-trips: the editor never carries
+        // completedAt, so an edit of a completed row keeps its original timestamp;
+        // un-completing through the editor clears it like restore() does.
+        if (stored.completedAt == null && stored.id != 0L) {
+            val prev = reminders.byId(stored.id)
+            stored = stored.copy(completedAt = if (stored.done) prev?.completedAt else null)
+        }
         val id = if (stored.id == 0L) reminders.insert(stored)
         else {
             reminders.update(stored)
@@ -116,7 +123,13 @@ class RemindMeRepository(
             db.withTransaction {
                 if (r.groupId == null) reminders.setGroupId(r.id, r.id)
                 reminders.update(
-                    r.copy(done = true, nextTriggerAt = occurredAt, snoozedUntil = null, groupId = group),
+                    r.copy(
+                        done = true,
+                        nextTriggerAt = occurredAt,
+                        snoozedUntil = null,
+                        groupId = group,
+                        completedAt = System.currentTimeMillis(),
+                    ),
                 )
                 reminders.deleteMirrorsOf(r.id)
                 val next = nextOccurrence(r.copy(groupId = group), occurredAt)
@@ -129,6 +142,7 @@ class RemindMeRepository(
                         mirrorOf = null,
                         spawnedFrom = r.id,
                         groupId = group,
+                        completedAt = null,
                     )
                     child = proto.copy(id = reminders.insert(proto))
                 }
@@ -147,7 +161,7 @@ class RemindMeRepository(
             return@io
         }
         // One-shot: done, disarm, drop its preview row, then retire the group if now empty.
-        reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null))
+        reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null, completedAt = System.currentTimeMillis()))
         disarm(r.id)
         mirrorLock.withLock {
             reminders.deleteMirrorsOf(r.id)
@@ -180,7 +194,7 @@ class RemindMeRepository(
             // group's timeline. (Pre-group rows may have lost it — fall back to the
             // wall-clock projection, exactly like the old behavior.)
             val due = r.nextTriggerAt ?: NextTrigger.compute(r, ZonedDateTime.now())
-            val stored = r.copy(done = false, nextTriggerAt = due, snoozedUntil = null, groupId = group)
+            val stored = r.copy(done = false, nextTriggerAt = due, snoozedUntil = null, groupId = group, completedAt = null)
             reminders.update(stored)
             scheduler.cancel(id)
             // A re-entered past occurrence shows as overdue; only future dates arm alarms.
@@ -190,12 +204,32 @@ class RemindMeRepository(
             return@io
         }
         val next = NextTrigger.compute(r, ZonedDateTime.now())
-        val stored = r.copy(done = false, nextTriggerAt = next, snoozedUntil = null)
+        val stored = r.copy(done = false, nextTriggerAt = next, snoozedUntil = null, completedAt = null)
         reminders.update(stored)
         scheduler.cancel(id)
         if (next != null) scheduler.schedule(stored)
         syncMirror(id)
         refreshWidget()
+    }
+
+    /**
+     * Auto-delete sweep: removes each completed reminder whose individual countdown
+     * ([Reminder.completedAt], started when it was checked off) has passed [cutoff]
+     * — the cutoff an [AutoDeleteWindow] computes for "now". Rows never completed, or
+     * un-completed since (timestamp cleared), are exempt; each survivor keeps its own
+     * clock. Returns the number deleted.
+     */
+    suspend fun pruneExpiredCompleted(cutoff: Long): Int = io {
+        val expired = reminders.expiredCompleted(cutoff)
+        if (expired.isEmpty()) return@io 0
+        expired.forEach { r ->
+            disarm(r.id) // completed rows are already disarmed; defensive
+            reminders.delete(r)
+            reminders.deleteMirrorsOf(r.id)
+        }
+        mirrorLock.withLock { pruneScheduled() }
+        refreshWidget()
+        expired.size
     }
 
     suspend fun snooze(id: Long) = io {
@@ -218,7 +252,7 @@ class RemindMeRepository(
         if (r.repeat == RepeatPreset.NONE) {
             val next = NextTrigger.compute(r.copy(snoozedUntil = null), ZonedDateTime.now())
             if (next == null) {
-                reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null))
+                reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null, completedAt = System.currentTimeMillis()))
             } else {
                 reminders.updateNextTrigger(id, next)
                 scheduler.schedule(r.copy(nextTriggerAt = next))

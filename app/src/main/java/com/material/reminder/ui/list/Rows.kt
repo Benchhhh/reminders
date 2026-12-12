@@ -41,9 +41,13 @@ import androidx.compose.ui.unit.dp
 import com.material.reminder.R
 import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
+import com.material.reminder.data.RepeatPreset
+import com.material.reminder.domain.NextTrigger
 import com.material.reminder.ui.ListDot
 import com.material.reminder.ui.RoundCheckbox
 import com.material.reminder.ui.repeatSuffix
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * Overline label for [ReminderRow]: the group the reminder lives in, with a
@@ -93,6 +97,12 @@ fun ReminderRow(
     val now = remember { System.currentTimeMillis() }
     val at = reminder.nextTriggerAt
     val overdue = !checked && at != null && at < now
+    // A one-shot whose moment passed while the app was away comes back with its
+    // trigger cleared — its saved date is the only sign of when it was due, so
+    // render it as overdue. (Repeating reminders with no next time are *ended*
+    // series, not overdue; unset reminders have no date worth showing.)
+    val deadOneShot =
+        !checked && at == null && reminder.repeat == RepeatPreset.NONE && reminder.localTime != 0L
 
     // Slide in from the left when landing in a section: 0 = fully off the left edge,
     // 1 = parked. Mildly underdamped so it overshoots a hair and settles.
@@ -142,12 +152,18 @@ fun ReminderRow(
             supportingContent = {
                 Text(
                     text = when {
+                        at == null && deadOneShot ->
+                            // Missed while away: show the date it was actually set for.
+                            NextTrigger.wallClock(reminder)
+                                .toLocalDate()
+                                .format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())) +
+                                " • Overdue"
                         at == null -> "No scheduled time"
                         overdue -> "Overdue · ${DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS)}"
                         else -> DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS)
                             .toString() + repeatSuffix(reminder.repeat, reminder.repeatAnchor)
                     },
-                    color = if (overdue) MaterialTheme.colorScheme.error else Color.Unspecified,
+                    color = if (overdue || deadOneShot) MaterialTheme.colorScheme.error else Color.Unspecified,
                 )
             },
             trailingContent = {
