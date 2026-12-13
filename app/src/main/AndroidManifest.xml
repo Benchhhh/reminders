@@ -5,6 +5,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Granted automatically once the user makes RemindMe the alarm-clock app
+         (Android 14+ role, Settings → "Alarm clock app"); lets urgent alarms
+         launch full-screen over the lock screen. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Live Update promotion (status-bar chip, expanded card on the shelf and
+         lock screen). Non-runtime permission: declaring it is enough. -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <!-- Predictive back gestures: Navigation Compose animates every screen
          push/pop in step with the swipe gesture only when this is on. -->
@@ -23,12 +30,39 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:windowSoftInputMode="adjustNothing">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Full-screen urgent alarm UI (Clock-app style): wakes the screen and
+             shows over the keyguard. Launched ONLY via the notification's
+             full-screen intent — never exported to other apps. -->
+        <activity
+            android:name=".alarm.AlarmActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:turnScreenOn="true" />
+
+        <!-- Alarm-clock-role eligibility: the system's ALARM_CLOCK role requires
+             handling SET_ALARM/SHOW_ALARMS. Kept as an alias on MainActivity so
+             the launcher entry stays clean; MainActivity simply opens the app. -->
+        <activity-alias
+            android:name=".AlarmClockAlias"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SET_ALARM" />
+                <action android:name="android.intent.action.SHOW_ALARMS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
 
         <receiver
             android:name=".notifications.ReminderReceiver"

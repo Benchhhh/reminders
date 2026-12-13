@@ -21,8 +21,11 @@ import com.material.reminder.MainActivity
 import com.material.reminder.RemindMeApplication
 import com.material.reminder.ui.repeatSuffix
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 /** Glance home-screen widget: next few pending reminders, tap opens the app. */
 class ReminderWidget : GlanceAppWidget() {
@@ -55,9 +58,19 @@ class ReminderWidget : GlanceAppWidget() {
         }
     }
 
-    private fun format(millis: Long): String = DateTimeFormatter
-        .ofPattern("EEE HH:mm")
-        .format(Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()))
+    private fun format(millis: Long): String {
+        val at = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
+        // "EEE HH:mm" alone made a trigger 10 days out look imminent ("Sun 09:00"
+        // shown on a Wednesday). Show only the time today, weekday within the week,
+        // and a real date beyond it.
+        val days = ChronoUnit.DAYS.between(LocalDate.now(), at.toLocalDate())
+        val pattern = when {
+            days <= 0 -> "HH:mm"
+            days < 6 -> "EEE HH:mm"
+            else -> "MMM d  HH:mm"
+        }
+        return DateTimeFormatter.ofPattern(pattern, Locale.getDefault()).format(at)
+    }
 
     companion object {
         private const val MAX_ROWS = 4

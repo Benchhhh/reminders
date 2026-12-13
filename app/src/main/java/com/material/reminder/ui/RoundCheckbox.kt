@@ -29,8 +29,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.Canvas
 import androidx.compose.ui.unit.dp
 
 /**
@@ -76,7 +76,9 @@ fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val checkColor = MaterialTheme.colorScheme.onPrimary
     Box(
         modifier = Modifier
-            .size(44.dp)
+            // 48dp = Material/WCAG minimum touch target; this is the primary
+            // complete-reminder control, so it gets the full box.
+            .size(48.dp)
             .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange),
         contentAlignment = Alignment.Center,
     ) {
@@ -86,17 +88,12 @@ fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
                 .graphicsLayer {
                     scaleX = bounce.value
                     scaleY = bounce.value
-                },
-        ) {
-            val shape = RoundedCornerShape(corner)
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(fillColor, shape)
-                    .border(2.dp, borderColor, shape),
-            )
-            Canvas(Modifier.fillMaxSize()) {
-                if (progress > 0f) {
+                }
+                // The check draws OVER the shape children. drawWithCache builds the
+                // path + dash length once per size instead of allocating a fresh
+                // Path/PathMeasure every frame (GC pressure when several checkboxes
+                // animate in one list).
+                .drawWithCache {
                     // Material check proportions, optically centred in the disc: the
                     // stroke bbox sits dead-centre and both arms have equal reach class
                     // (1:2.1), so neither end crowds the rounded corner it points at.
@@ -106,22 +103,35 @@ fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
                         lineTo(size.width * 0.80f, size.height * 0.31f)
                     }
                     val length = PathMeasure().apply { setPath(path, false) }.length
-                    drawPath(
-                        path = path,
-                        color = checkColor,
-                        style = Stroke(
-                            width = size.width * 0.09f,
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            // Dash-phase trick: the check "draws itself" as progress goes 0→1.
-                            pathEffect = PathEffect.dashPathEffect(
-                                floatArrayOf(length, length),
-                                (length * (1f - progress)).coerceAtLeast(0f),
-                            ),
-                        ),
-                    )
-                }
-            }
+                    val strokeW = size.width * 0.09f
+                    onDrawWithContent {
+                        drawContent()
+                        if (progress > 0f) {
+                            drawPath(
+                                path = path,
+                                color = checkColor,
+                                style = Stroke(
+                                    width = strokeW,
+                                    cap = StrokeCap.Round,
+                                    join = StrokeJoin.Round,
+                                    // Dash-phase trick: the check "draws itself" as progress goes 0→1.
+                                    pathEffect = PathEffect.dashPathEffect(
+                                        floatArrayOf(length, length),
+                                        (length * (1f - progress)).coerceAtLeast(0f),
+                                    ),
+                                ),
+                            )
+                        }
+                    }
+                },
+        ) {
+            val shape = RoundedCornerShape(corner)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(fillColor, shape)
+                    .border(2.dp, borderColor, shape),
+            )
         }
     }
 }

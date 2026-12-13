@@ -106,7 +106,7 @@ fun SpeedDialFab(
             open = false
             onSettings()
         }
-        FabEdgeItem("New group", Icons.AutoMirrored.Rounded.List, leftHanded) {
+        FabEdgeItem("New list", Icons.AutoMirrored.Rounded.List, leftHanded) {
             open = false
             onNewGroup()
         }

@@ -4,10 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.BackEventCompat
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
@@ -27,20 +24,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ExperimentalComposeApi
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -57,6 +55,9 @@ import com.material.reminder.ui.list.ListDetailScreen
 import com.material.reminder.ui.settings.LocalAccessibility
 import com.material.reminder.ui.settings.SettingsScreen
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 /** Screen beneath the editor overlay: the home tab, or one group's detail. */
@@ -69,12 +70,19 @@ private sealed interface Dest {
 }
 
 /**
+ * A notification tap: the group to open and the row to flash. [nonce] makes
+ * repeated taps on the SAME reminder distinct for StateFlow emission (which
+ * otherwise conflates equal values and would swallow the second tap).
+ */
+data class OpenReminder(val listId: Long, val reminderId: Long, val nonce: Long)
+
+/**
  * App shell: permission gate, then home tab ⇄ group detail (horizontal push) with the
  * editor in an Expressive modal bottom sheet. Transitions use the Expressive motion scheme.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class, ExperimentalComposeApi::class)
 @Composable
-fun RemindMeApp(app: RemindMeApplication) {
+fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) {
     val vm: RemindersViewModel = viewModel(factory = viewModelFactory {
         initializer {
             RemindersViewModel(
@@ -85,20 +93,74 @@ fun RemindMeApp(app: RemindMeApplication) {
     })
     val state by vm.state.collectAsStateWithLifecycle()
     val barStyle by vm.barStyle.collectAsStateWithLifecycle()
+    val homeView by vm.homeView.collectAsStateWithLifecycle()
     val accessibility by vm.accessibility.collectAsStateWithLifecycle()
     val autoDelete by vm.autoDelete.collectAsStateWithLifecycle()
 
     RequestNotificationPermission()
 
-    var dest by remember { mutableStateOf<Dest>(Dest.Home) }
+    // — saveable navigation/editor state (rotation & process death) --------------
+    // Dest itself is not Saveable-safe, so persist kind + id and rebuild. The
+    // w==0 branch of the slide effect already handles a restored non-Home dest.
+    var destKind by rememberSaveable { mutableIntStateOf(0) } // 0 Home, 1 ListDetail, 2 Settings
+    var destListId by rememberSaveable { mutableLongStateOf(-1L) }
+    fun setDest(d: Dest) {
+        when (d) {
+            Dest.Home -> { destKind = 0; destListId = -1L }
+            is Dest.ListDetail -> { destKind = 1; destListId = d.listId }
+            Dest.Settings -> { destKind = 2; destListId = -1L }
+        }
+    }
+    val dest: Dest by remember(destKind, destListId) {
+        mutableStateOf(
+            when (destKind) {
+                1 -> Dest.ListDetail(destListId)
+                2 -> Dest.Settings
+                else -> Dest.Home
+            },
+        )
+    }
     var editing by remember { mutableStateOf<Reminder?>(null) }
-    var editorPresetListId by remember { mutableStateOf<Long?>(null) }
-    var editorOpen by remember { mutableStateOf(false) }
-    var newGroupOpen by remember { mutableStateOf(false) }
+    var editingId by rememberSaveable { mutableLongStateOf(0L) } // 0 = new reminder
+    var editorPresetListId by rememberSaveable { mutableLongStateOf(0L) } // 0 = unset
+    var editorOpen by rememberSaveable { mutableStateOf(false) }
+    var newGroupOpen by rememberSaveable { mutableStateOf(false) }
+    // Rebind after recreation: the open editor comes back with its row refetched
+    // (editTarget resolves Scheduled previews exactly like the tap path does).
+    LaunchedEffect(editorOpen, editingId) {
+        if (editorOpen && editing == null && editingId > 0L) editing = vm.editTarget(editingId)
+    }
+
+    // Notification tap-through: jump to the reminder's group and flash its row.
+    var highlightId by remember { mutableStateOf<Long?>(null) }
+    val openReq by openTarget.collectAsStateWithLifecycle()
+    LaunchedEffect(openReq) {
+        val t = openReq ?: return@LaunchedEffect
+        // Cold start from the notification: the Room flow may not have emitted
+        // its first list yet, so poll briefly until the group is known (a group
+        // that stayed missing — deleted since the alarm — just navigates nowhere).
+        repeat(30) {
+            if (state.lists.any { it.id == t.listId }) {
+                setDest(Dest.ListDetail(t.listId))
+                highlightId = t.reminderId
+                try {
+                    delay(1_800)
+                } finally {
+                    // A second tap re-keys this effect and cancels the delay; without
+                    // this the first target's highlight could linger forever (its row
+                    // may not even be on the final screen).
+                    highlightId = null
+                }
+                return@LaunchedEffect
+            }
+            delay(100)
+        }
+    }
 
     fun openEditor(reminder: Reminder?, presetListId: Long?) {
         editing = reminder
-        editorPresetListId = presetListId
+        editingId = reminder?.id ?: 0L
+        editorPresetListId = presetListId ?: 0L
         editorOpen = true
     }
 
@@ -128,6 +190,11 @@ fun RemindMeApp(app: RemindMeApplication) {
     // Its side-by-side resting offset lives here: 0 = visible, -pageWidth =
     // parked off-screen left while a page covers the screen.
     val homeShift = remember { Animatable(0f) }
+    // True exactly when the covering page has FINISHED sliding over Home (both
+    // slide layers at rest, Home fully off-screen). The adaptive home re-pick
+    // waits on this event instead of a timer, so a covered Home never visibly
+    // changes mid-slide.
+    val homeCovered = remember { MutableStateFlow(false) }
     // The page layer is manual too (no AnimatedContent — its implicit transitions
     // proved uncontrollable here): it renders `shownPage` and slides between 0
     // (covering the screen) and pageWidthPx (parked off-screen right), Home's
@@ -150,9 +217,14 @@ fun RemindMeApp(app: RemindMeApplication) {
                     pageShift.animateTo(w, shiftSpec)
                     shownPage = null
                 }
+                // Only now is Home truly uncovered again — flipping this at the
+                // branch start would have the adaptive re-pick (if anything ever
+                // waits on this event again) fire while the page still slides off.
+                homeCovered.value = false
             }
 
             else -> {
+                homeCovered.value = false
                 if (shownPage == null) pageShift.snapTo(w)
                 shownPage = dest
                 // ListDetail's first composition+layout costs ~250ms on the main
@@ -163,8 +235,13 @@ fun RemindMeApp(app: RemindMeApplication) {
                 // layer starts moving, so both slide through their whole path.
                 withFrameNanos { }
                 withFrameNanos { }
-                launch { homeShift.animateTo(-w, shiftSpec) }
+                val homeJob = launch { homeShift.animateTo(-w, shiftSpec) }
                 pageShift.animateTo(0f, shiftSpec)
+                homeJob.join()
+                // Both slide layers at rest: Home is fully off-screen now. The
+                // adaptive home re-pick fires on this event (see HomeScreen),
+                // tied to the animation's actual finish — not a timer.
+                homeCovered.value = true
             }
         }
     }
@@ -181,7 +258,7 @@ fun RemindMeApp(app: RemindMeApplication) {
                 // same close animation the back arrow runs, starting from the
                 // layers' current (finger) positions. Arrow and gesture are
                 // therefore one and the same motion, by construction.
-                dest = Dest.Home
+                setDest(Dest.Home)
             } catch (cancelled: CancellationException) {
                 backScope.launch {
                     launch { pageShift.animateTo(0f, shiftSpec) }
@@ -201,7 +278,7 @@ fun RemindMeApp(app: RemindMeApplication) {
             onAdd = { openEditor(null, null) },
             onNewGroup = { newGroupOpen = true },
             onOpenList = { id ->
-                dest = Dest.ListDetail(id)
+                setDest(Dest.ListDetail(id))
             },
             onEdit = { openEditFor(it) },
             onComplete = vm::complete,
@@ -215,9 +292,18 @@ fun RemindMeApp(app: RemindMeApplication) {
             onListDelete = vm::deleteList,
             onListReorder = vm::reorderLists,
             onOpenSettings = {
-                dest = Dest.Settings
+                setDest(Dest.Settings)
             },
             barStyle = barStyle,
+            homeView = homeView,
+            // Adaptive may only re-pick in front of the user when Home is the
+            // visible surface; a group page or Settings covers it (the page layer
+            // slides over the permanent Home layer, so Home asks its caller).
+            homeVisible = dest == Dest.Home,
+            // Flips true the instant the page slide animation finishes (both
+            // slide layers at rest) — the covered adaptive re-pick fires on this
+            // event, never on a timer guess.
+            homeCovered = homeCovered,
             leftHanded = accessibility.leftHanded,
         )
     }
@@ -267,12 +353,13 @@ fun RemindMeApp(app: RemindMeApplication) {
                         val list = state.lists.firstOrNull { it.id == page.listId }
                         if (list == null) {
                             // The group vanished (deleted elsewhere) while we were looking at it.
-                            LaunchedEffect(page) { dest = Dest.Home }
+                            LaunchedEffect(page) { setDest(Dest.Home) }
                         } else {
                             ListDetailScreen(
                                 list = list,
                                 state = state,
-                                onBack = { dest = Dest.Home },
+                                highlightReminderId = highlightId,
+                                onBack = { setDest(Dest.Home) },
                                 onAdd = { openEditor(null, page.listId) },
                                 onEdit = { openEditFor(it) },
                                 onComplete = vm::complete,
@@ -285,9 +372,11 @@ fun RemindMeApp(app: RemindMeApplication) {
 
                     Dest.Settings -> {
                         SettingsScreen(
-                            onBack = { dest = Dest.Home },
+                            onBack = { setDest(Dest.Home) },
                             barStyle = barStyle,
                             onBarStyle = vm::setBarStyle,
+                            homeView = homeView,
+                            onHomeView = vm::setHomeView,
                             accessibility = accessibility,
                             onLeftHanded = vm::setLeftHanded,
                             onShapeIds = vm::setShapeIds,
@@ -344,7 +433,7 @@ fun RemindMeApp(app: RemindMeApplication) {
                 )
                 ReminderEditor(
                     original = editing,
-                    presetListId = editorPresetListId,
+                    presetListId = editorPresetListId.takeIf { it > 0L },
                     lists = state.lists,
                     onDismiss = hideSheet,
                     onSave = {
@@ -352,7 +441,8 @@ fun RemindMeApp(app: RemindMeApplication) {
                         hideSheet()
                     },
                     onCreateList = { name, colorIndex, onCreated ->
-                        vm.createList(name, colorIndex, onCreated)
+                        // suspend createList returns the row id; navigate once it exists.
+                        editScope.launch { onCreated(vm.createList(name, colorIndex)) }
                     },
                 )
             }
@@ -363,8 +453,8 @@ fun RemindMeApp(app: RemindMeApplication) {
                 onDismiss = { newGroupOpen = false },
                 onConfirm = { name, colorIndex ->
                     newGroupOpen = false
-                    vm.createList(name, colorIndex) { id ->
-                        dest = Dest.ListDetail(id)
+                    editScope.launch {
+                        setDest(Dest.ListDetail(vm.createList(name, colorIndex)))
                     }
                 },
             )
@@ -387,38 +477,6 @@ private fun CompactDragHandle() {
         shape = MaterialTheme.shapes.extraLarge,
     ) {
         Box(Modifier.size(width = 32.dp, height = 4.dp))
-    }
-}
-
-/**
- * Predictive back for the editor sheet. ModalBottomSheet renders in its own
- * ComponentDialog window with its own OnBackPressedDispatcher, so the app-root
- * PredictiveBackHandler never sees gestures while the sheet is open (measured:
- * zero events, sheet frozen while the system chevron shows). Registering inside
- * the sheet content targets that dispatcher; being registered after the sheet's
- * built-in plain handler makes ours the one that wins (last added is checked
- * first). The compat animation methods (activity 1.8+) get the gesture stream
- * on API 34+; below that, plain [handleOnBackPressed] still dismisses.
- */
-@Composable
-private fun SheetPredictiveBack(
-    onProgress: (Float) -> Unit,
-    onCancel: () -> Unit,
-    onCommit: () -> Unit,
-) {
-    // Inside the sheet content, LocalView is under the ComponentDialog's decorView,
-    // so the view-tree owner resolves to the DIALOG's dispatcher (not the activity's).
-    val dispatcher = LocalView.current.findViewTreeOnBackPressedDispatcherOwner()?.onBackPressedDispatcher
-        ?: return
-    DisposableEffect(Unit) {
-        val callback = object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = onCommit()
-            override fun handleOnBackStarted(event: BackEventCompat) = onProgress(0f)
-            override fun handleOnBackProgressed(event: BackEventCompat) = onProgress(event.progress)
-            override fun handleOnBackCancelled() = onCancel()
-        }
-        dispatcher.addCallback(callback)
-        onDispose { callback.remove() }
     }
 }
 

@@ -45,6 +45,7 @@ import com.material.reminder.ui.RemindersViewModel
 fun ListDetailScreen(
     list: ReminderList,
     state: RemindersViewModel.UiState,
+    highlightReminderId: Long? = null,
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (Reminder) -> Unit,
@@ -58,9 +59,13 @@ fun ListDetailScreen(
 
     // On the system-hosted "Scheduled" page, preview rows belong to their series'
     // group: show that group's name above the row instead of repeating "Scheduled".
-    val scheduledHost = list.name == RemindMeRepository.SCHEDULED_LIST
+    val scheduledHost = list.isSystem
+    // Owner lookup covers completed rows too: once a series is completed its
+    // mirror's overline must still name the group, not go blank. O(1) map built
+    // once per recomposition instead of scanning per row.
+    val byId = (state.upcoming + state.completed).associateBy { it.id }
     fun ownerName(r: Reminder): String {
-        val owner = r.mirrorOf?.let { mid -> state.upcoming.firstOrNull { it.id == mid } }
+        val owner = r.mirrorOf?.let { mid -> byId[mid] }
         return state.lists.firstOrNull { it.id == owner?.listId }?.name.orEmpty()
     }
 
@@ -86,7 +91,7 @@ fun ListDetailScreen(
         floatingActionButton = {
             // The system-hosted "Scheduled" group fills itself with previews of the
             // repeating groups; adding directly there would duplicate them.
-            if (list.name != RemindMeRepository.SCHEDULED_LIST) {
+            if (!list.isSystem) {
                 // Same press squash as the home SpeedDialFab (0.88 on a spring), without
                 // its shape morph or Add→Close glyph swap: this FAB acts immediately.
                 val interactionSource = remember { MutableInteractionSource() }
@@ -122,7 +127,7 @@ fun ListDetailScreen(
             if (upcoming.isEmpty()) {
                 item {
                     Text(
-                        "Nothing in this group.",
+                        "Nothing in this list.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 16.dp, bottom = 4.dp, start = 8.dp),
@@ -139,6 +144,7 @@ fun ListDetailScreen(
                     checked = r.done || r.id in state.pendingDone,
                     leaving = r.id in state.exiting,
                     growIn = r.id in state.justCompleted,
+                    highlight = r.id == highlightReminderId,
                     onComplete = { onComplete(r.id) },
                     onUncheck = { onUncheck(r.id) },
                     onEdit = { onEdit(r) },

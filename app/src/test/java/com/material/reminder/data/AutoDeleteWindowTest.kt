@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Pure logic behind "Auto delete completed" (Settings → General). */
+/** Pure logic behind "Auto-delete completed reminders" (Settings → General). */
 class AutoDeleteWindowTest {
 
     @Test

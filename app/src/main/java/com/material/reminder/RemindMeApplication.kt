@@ -6,6 +6,7 @@ import com.material.reminder.data.RemindMeRepository
 import com.material.reminder.notifications.Notifier
 import com.material.reminder.notifications.ReminderScheduler
 import com.material.reminder.worker.AutoDeleteWorker
+import com.material.reminder.worker.RescheduleWorker
 
 /**
  * Composition root. Deliberately manual: one repository, one database, one scheduler —
@@ -24,5 +25,8 @@ class RemindMeApplication : Application() {
         // rows already past their window vanish as soon as the app process starts.
         AutoDeleteWorker.ensureScheduled(this)
         AutoDeleteWorker.runNow(this)
+        // AlarmManager alarms die on force-stop and app update; rescheduleAll is
+        // idempotent, so every process start re-arms whatever the DB says.
+        RescheduleWorker.enqueue(this)
     }
 }

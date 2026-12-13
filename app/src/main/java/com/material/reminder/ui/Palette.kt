@@ -24,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,7 +95,7 @@ fun ListDot(colorIndex: Int) {
 /** Create-group dialog shared by the home speed dial and the editor's list picker. */
 @Composable
 fun NewListDialog(onDismiss: () -> Unit, onConfirm: (name: String, colorIndex: Int) -> Unit) {
-    ListEditorDialog("New group", "", 0, "Create", onDismiss, onConfirm)
+    ListEditorDialog("New list", "", 0, "Create", onDismiss, onConfirm)
 }
 
 /** The same name + accent dialog for creating and editing a group. */
@@ -109,6 +110,17 @@ fun ListEditorDialog(
 ) {
     var name by rememberSaveable { mutableStateOf(initialName) }
     var color by rememberSaveable { mutableStateOf(initialColorIndex) }
+    // If this dialog slot is reused for a different target (edit A → B without
+    // unmounting), the saved name/color are stale — re-seed when the inputs
+    // change, but never clobber a restored draft after rotation.
+    var lastInitial by rememberSaveable { mutableStateOf<Pair<String, Int>?>(null) }
+    LaunchedEffect(initialName, initialColorIndex) {
+        if (lastInitial != null && lastInitial != (initialName to initialColorIndex)) {
+            name = initialName
+            color = initialColorIndex
+        }
+        lastInitial = initialName to initialColorIndex
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -151,10 +163,12 @@ fun ListEditorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                val trimmed = name.trim()
-                if (trimmed.isNotEmpty()) onConfirm(trimmed, color)
-            }) { Text(confirmLabel) }
+            // A blank name reads as a broken Create button when the click silently
+            // no-ops — disable the button instead.
+            TextButton(
+                onClick = { onConfirm(name.trim(), color) },
+                enabled = name.isNotBlank(),
+            ) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

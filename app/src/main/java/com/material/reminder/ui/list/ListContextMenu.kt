@@ -41,7 +41,9 @@ fun ListContextMenu(
 ) {
     val density = LocalDensity.current
     val menuW = with(density) { 232.dp.roundToPx() }
-    val menuH = with(density) { 322.dp.roundToPx() } // five pill items + divider + padding
+    // Five pill items + divider + padding; scaled by fontScale so large system
+    // fonts (which make the pills taller) don't push Delete past the clamp.
+    val menuH = with(density) { (322.dp.roundToPx() * fontScale).toInt() }
     val edge = with(density) { 8.dp.roundToPx() }
     val anchorX = press.x
         .let { it - with(density) { 24.dp.roundToPx() } }

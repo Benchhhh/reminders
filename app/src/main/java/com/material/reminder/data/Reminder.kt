@@ -59,4 +59,9 @@ data class Reminder(
      *  ([AutoDeleteWindow]). NULL while not done; cleared on un-complete so a row
      *  re-added to the completed section restarts the window at the configured length. */
     val completedAt: Long? = null,
+    /** Urgent flag: the fire notification is alarm-style, and dismissing it by hand
+     *  (instead of completing the reminder) starts a persistent live-update
+     *  notification that lasts until the reminder is completed (see Notifier.startLive).
+     *  Every occurrence of a repeating series fires with the same behavior. */
+    val urgent: Boolean = false,
 )

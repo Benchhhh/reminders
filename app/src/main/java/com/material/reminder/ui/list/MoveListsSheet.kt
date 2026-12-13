@@ -12,16 +12,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -29,14 +35,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import com.material.reminder.R
 import com.material.reminder.data.ReminderList
 import com.material.reminder.ui.ListDot
+import com.material.reminder.ui.SheetPredictiveBack
 
 private val MoveRowHeight = 64.dp
 private val MoveRowGap = 4.dp
@@ -64,20 +73,50 @@ fun MoveListsSheet(
     var dragShift by remember { mutableFloatStateOf(0f) }
     val pitch = with(LocalDensity.current) { (MoveRowHeight + MoveRowGap).toPx() }
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    // Commit the draft on EVERY exit, not only the sheet's own onDismissRequest:
+    // parent-side removal (back handling, process death) disposed the sheet with
+    // the reorder silently dropped. Idempotent — the dismiss path re-committing
+    // the same order is a no-op.
+    DisposableEffect(Unit) {
+        onDispose { onReorder(order.map { it.id }) }
+    }
 
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    val sheetScope = rememberCoroutineScope()
+    // Animate the sheet down first; only unmount once it is fully hidden. The
+    // draft commit already lives in the DisposableEffect above (fires on dispose).
+    val closeSheet: () -> Unit = {
+        sheetScope.launch { sheetState.hide() }
+            .invokeOnCompletion { if (!sheetState.isVisible) onDismiss() }
+    }
+    // Predictive back, same treatment as the editor sheet: the gesture pulls the
+    // sheet straight down with the finger (translationY = progress × sheet height),
+    // an early release eases it back up, and a commit runs the very same
+    // slide-down close as drag-to-dismiss. See [SheetPredictiveBack].
+    val backProgress = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableStateOf(0) }
     ModalBottomSheet(
-        onDismissRequest = {
-            onReorder(order.map { it.id })
-            onDismiss()
-        },
+        onDismissRequest = closeSheet,
+        sheetState = sheetState,
+        modifier = Modifier
+            .onSizeChanged { sheetHeightPx = it.height }
+            .graphicsLayer { translationY = backProgress.value * sheetHeightPx },
     ) {
+        SheetPredictiveBack(
+            onProgress = { p -> sheetScope.launch { backProgress.snapTo(p) } },
+            onCancel = { sheetScope.launch { backProgress.animateTo(0f, tween(200)) } },
+            onCommit = closeSheet,
+        )
         Text(
-            "Move groups",
+            "Move lists",
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 4.dp),
         )
         Text(
-            "Drag a group to a new spot.",
+            "Drag a list to a new spot.",
             style = MaterialTheme.typography.bodyMedium,
             color = onSurfaceVariant,
             modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp),

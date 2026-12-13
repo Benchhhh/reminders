@@ -59,6 +59,9 @@ class RemindMeRepository(
         r.mirrorOf?.let { reminders.byId(it) } ?: r
     }
 
+    /** Raw row lookup for notification plumbing (urgent dismiss → live hand-off). */
+    suspend fun reminderById(id: Long): Reminder? = io { reminders.byId(id) }
+
     suspend fun save(reminder: Reminder): Long = io {
         // localTime == 0 is the editor's "no date and no time picked" sentinel:
         // the reminder is stored without a trigger — no alarm, no notification.
@@ -81,7 +84,11 @@ class RemindMeRepository(
         // un-completing through the editor clears it like restore() does.
         if (stored.completedAt == null && stored.id != 0L) {
             val prev = reminders.byId(stored.id)
-            stored = stored.copy(completedAt = if (stored.done) prev?.completedAt else null)
+            // Newly completed via the editor (prev not done): START the auto-delete
+            // countdown now; an edit of an already-completed row keeps prev.completedAt.
+            stored = stored.copy(
+                completedAt = if (stored.done) prev?.completedAt ?: System.currentTimeMillis() else null,
+            )
         }
         val id = if (stored.id == 0L) reminders.insert(stored)
         else {
@@ -111,6 +118,7 @@ class RemindMeRepository(
      */
     suspend fun complete(id: Long) = io {
         var r = reminders.byId(id) ?: return@io
+        if (r.done) return@io // double-tap / notification+tap race: one completion only
         if (r.mirrorOf != null) {
             // Completing a "Scheduled" preview completes the schedule it belongs to;
             // the preview is never consumed and the Scheduled group never empties out.
@@ -160,8 +168,12 @@ class RemindMeRepository(
             refreshWidget()
             return@io
         }
-        // One-shot: done, disarm, drop its preview row, then retire the group if now empty.
-        reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null, completedAt = System.currentTimeMillis()))
+        // One-shot: done, drop its preview row, then retire the group if now empty.
+        // nextTriggerAt is deliberately KEPT as the scheduled instant — every pending/
+        // arming query filters done = 0, so the stale value can never fire; it lets the
+        // Completed section keep showing what the reminder was scheduled for (matches
+        // the repeat branch above, which pins nextTriggerAt = occurredAt).
+        reminders.update(r.copy(done = true, snoozedUntil = null, completedAt = System.currentTimeMillis()))
         disarm(r.id)
         mirrorLock.withLock {
             reminders.deleteMirrorsOf(r.id)
@@ -180,22 +192,28 @@ class RemindMeRepository(
      */
     suspend fun restore(id: Long) = io {
         val r = reminders.byId(id) ?: return@io
+        if (!r.done) return@io // only completed rows can re-enter; guards double races
         if (r.mirrorOf != null) return@io // previews are never completed; nothing to restore
         if (r.repeat != RepeatPreset.NONE) {
             val group = r.groupId ?: r.id
-            if (r.groupId == null) reminders.setGroupId(r.id, r.id)
-            reminders.activeInstances(group).filter { it.id != r.id }.forEach { other ->
-                scheduler.cancel(other.id)
-                Notifier.dismiss(context, other.id)
-                reminders.deleteMirrorsOf(other.id)
-                reminders.delete(other)
-            }
             // The completed row kept its instance date; that IS its position in the
             // group's timeline. (Pre-group rows may have lost it — fall back to the
             // wall-clock projection, exactly like the old behavior.)
             val due = r.nextTriggerAt ?: NextTrigger.compute(r, ZonedDateTime.now())
             val stored = r.copy(done = false, nextTriggerAt = due, snoozedUntil = null, groupId = group, completedAt = null)
-            reminders.update(stored)
+            // Sibling surgery + reactivation in ONE transaction: a crash midway
+            // must never leave the repeat group with zero live instances
+            // (same hazard complete() guards).
+            db.withTransaction {
+                if (r.groupId == null) reminders.setGroupId(r.id, r.id)
+                reminders.activeInstances(group).filter { it.id != r.id }.forEach { other ->
+                    scheduler.cancel(other.id)
+                    Notifier.dismiss(context, other.id)
+                    reminders.deleteMirrorsOf(other.id)
+                    reminders.delete(other)
+                }
+                reminders.update(stored)
+            }
             scheduler.cancel(id)
             // A re-entered past occurrence shows as overdue; only future dates arm alarms.
             if (due != null && due > System.currentTimeMillis()) scheduler.schedule(stored)
@@ -235,7 +253,13 @@ class RemindMeRepository(
     suspend fun snooze(id: Long) = io {
         val r = reminders.byId(id) ?: return@io
         if (r.mirrorOf != null) return@io // previews never arm alarms
+        if (r.done) return@io // notification outlived the Done action: re-snoozing revives it
         val at = System.currentTimeMillis() + SNOOZE_MINUTES * 60_000L
+        if (r.endsAt != null && at > r.endsAt) {
+            // Series already ended: drop the notification, do not re-arm past the end.
+            Notifier.dismiss(context, id)
+            return@io
+        }
         val updated = r.copy(nextTriggerAt = at, snoozedUntil = at)
         reminders.update(updated)
         scheduler.schedule(updated)
@@ -248,11 +272,16 @@ class RemindMeRepository(
     suspend fun fire(id: Long) = io {
         val r = reminders.byId(id) ?: return@io
         if (r.mirrorOf != null) return@io // previews never fire; belt on the braces
+        if (r.done) return@io // alarm raced a completion: never notify for a done row
         Notifier.showReminder(context, r)
         if (r.repeat == RepeatPreset.NONE) {
             val next = NextTrigger.compute(r.copy(snoozedUntil = null), ZonedDateTime.now())
             if (next == null) {
-                reminders.update(r.copy(done = true, nextTriggerAt = null, snoozedUntil = null, completedAt = System.currentTimeMillis()))
+                // The due moment has passed and the notification is out. The row is
+                // deliberately left UNCOMPLETED with its fired trigger: it sorts to the
+                // top of the group as a red "Overdue · …" item and only the user's
+                // checkbox moves it to completed. (This used to auto-complete at due
+                // time — the bug: the notification and the checkmark appeared together.)
             } else {
                 reminders.updateNextTrigger(id, next)
                 scheduler.schedule(r.copy(nextTriggerAt = next))
@@ -309,6 +338,8 @@ class RemindMeRepository(
                 id = 0,
                 name = nextDuplicateName(all.map { it.name }, src.name),
                 pinned = false,
+                // Only ONE list may ever host the previews; a copy is a plain user group.
+                isSystem = false,
             )
             val newId = lists.insert(copy)
             val order = all.toMutableList()
@@ -353,14 +384,16 @@ class RemindMeRepository(
 
     suspend fun deleteList(list: ReminderList) = io {
         mirrorLock.withLock {
-            reminders.all().filter { it.listId == list.id }.forEach {
-                disarm(it.id)
-                reminders.delete(it)
-                reminders.deleteMirrorsOf(it.id) // previews of these owners live in "Scheduled"
+            db.withTransaction {
+                reminders.all().filter { it.listId == list.id }.forEach {
+                    disarm(it.id)
+                    reminders.delete(it)
+                    reminders.deleteMirrorsOf(it.id) // previews of these owners live in "Scheduled"
+                }
+                lists.delete(list)
             }
             pruneScheduled()
         }
-        lists.delete(list)
         refreshWidget()
     }
 
@@ -369,7 +402,7 @@ class RemindMeRepository(
     private suspend fun ensureScheduledList(): Long {
         scheduledHostId()?.let { return it }
         val pos = (lists.all().maxOfOrNull { it.position } ?: -1) + 1
-        return lists.insert(ReminderList(name = SCHEDULED_LIST, position = pos))
+        return lists.insert(ReminderList(name = SCHEDULED_LIST, position = pos, isSystem = true))
     }
 
     /** Drop the auto-created "Scheduled" group once it holds nothing. Caller holds [mirrorLock]. */
@@ -379,9 +412,10 @@ class RemindMeRepository(
         }
     }
 
-    /** Row id of the system-hosted "Scheduled" group, or null when it does not exist. */
+    /** Row id of the system-hosted "Scheduled" group, or null when it does not exist.
+     *  Identity is the [ReminderList.isSystem] flag — never the display name. */
     private suspend fun scheduledHostId(): Long? =
-        lists.all().firstOrNull { it.name == SCHEDULED_LIST }?.id
+        lists.all().firstOrNull { it.isSystem }?.id
 
     // Serializes preview read-modify-writes: fire() runs on its own scope and can race
     // a user save; without this both could insert a mirror for the same owner.
@@ -393,7 +427,7 @@ class RemindMeRepository(
      * item next to its own preview. Idempotent self-heal; runs on app start and boot.
      */
     suspend fun healScheduledHost() = io {
-        val host = lists.all().firstOrNull { it.name == SCHEDULED_LIST } ?: return@io
+        val host = lists.all().firstOrNull { it.isSystem } ?: return@io
         val strays = reminders.all().filter { it.listId == host.id && it.mirrorOf == null }
         if (strays.isEmpty()) return@io
         val target = normalListTarget() ?: lists.insert(ReminderList(name = "Reminders"))
@@ -407,8 +441,8 @@ class RemindMeRepository(
     /** First sane group for a redirected reminder: 'Reminders', else lowest-id non-host. */
     private suspend fun normalListTarget(): Long? {
         val all = lists.all()
-        return all.firstOrNull { it.name == "Reminders" }?.id
-            ?: all.filter { it.name != SCHEDULED_LIST }.minByOrNull { it.id }?.id
+        return all.firstOrNull { it.name == "Reminders" && !it.isSystem }?.id
+            ?: all.filter { !it.isSystem }.minByOrNull { it.id }?.id
     }
 
     /**
@@ -445,7 +479,7 @@ class RemindMeRepository(
         // Defensive: an owner living inside the host group would duplicate itself
         // (itself + its own preview). healScheduledHost relocates such rows at launch;
         // until then keep the host showing only the real row and drop the preview.
-        val hostId = lists.all().firstOrNull { it.name == SCHEDULED_LIST }?.id
+        val hostId = lists.all().firstOrNull { it.isSystem }?.id
         if (hostId != null && r.listId == hostId) {
             existing?.let { m ->
                 scheduler.cancel(m.id)
@@ -490,8 +524,17 @@ class RemindMeRepository(
                 // already disarmed to NULL is an ENDED series — the wall-clock
                 // projection must not resurrect it.
                 next = r.nextTriggerAt?.let { start ->
-                    var e: Long? = start
-                    while (e != null && e <= nowMs) e = nextOccurrence(r, e)
+                    // Fast-forward the obvious gap first (a DAILY series after months
+                    // off would otherwise run thousands of occurrence-count queries):
+                    // start the walk at the wall-clock projection's beat, then walk
+                    // the chain from there so dedup and the endsAt clamp still apply.
+                    val jump = NextTrigger.compute(r, now)?.let { w -> if (w > nowMs) nowMs else w }
+                    var e: Long? = maxOf(start, jump ?: start)
+                    var steps = 0
+                    while (e != null && e <= nowMs && steps < 400) {
+                        e = nextOccurrence(r, e)
+                        steps++
+                    }
                     e
                 }
             }

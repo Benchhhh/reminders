@@ -1,6 +1,7 @@
 package com.material.reminder.ui
 
 import android.content.SharedPreferences
+import android.util.Log
 import com.material.reminder.data.AutoDeleteWindow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,8 @@ import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
 import com.material.reminder.ui.settings.AccessibilityPrefs
 import com.material.reminder.ui.settings.BarStyle
+import com.material.reminder.ui.settings.HomeView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +67,21 @@ class RemindersViewModel(
     fun setBarStyle(style: BarStyle) {
         prefs.edit().putString(KEY_BAR_STYLE, style.name).apply()
         barStyleFlow.value = style
+    }
+
+    /** Home section mode; stored by enum name, unknown values fall back to Adaptive. */
+    private val homeViewFlow = MutableStateFlow(
+        runCatching {
+            HomeView.valueOf(
+                prefs.getString(KEY_HOME_VIEW, HomeView.Adaptive.name) ?: HomeView.Adaptive.name
+            )
+        }.getOrDefault(HomeView.Adaptive),
+    )
+    val homeView: StateFlow<HomeView> = homeViewFlow
+
+    fun setHomeView(view: HomeView) {
+        prefs.edit().putString(KEY_HOME_VIEW, view.name).apply()
+        homeViewFlow.value = view
     }
 
     private val accessibilityFlow = MutableStateFlow(
@@ -140,24 +158,34 @@ class RemindersViewModel(
     // region completion choreography
 
     /** Tick: optimistic check, hold [COMPLETE_HOLD_MS], shrink out, then the write lands
-     *  (for repeating reminders the write swaps in the next occurrence, see complete). */
+     *  (for repeating reminders the write swaps in the next occurrence, see complete).
+     *  A failed write must never strand the flags or the job slot — the checkbox would
+     *  stay checked forever with nothing in flight. */
     fun complete(id: Long) {
         if (motionJobs.containsKey(id)) return
         motion.update { it.copy(pending = it.pending + id) }
         motionJobs[id] = viewModelScope.launch {
-            delay(COMPLETE_HOLD_MS)
-            motion.update { it.copy(exiting = it.exiting + id) }
-            delay(EXIT_MS)
-            repo.complete(id)
-            motion.update { m ->
-                m.copy(pending = m.pending - id, exiting = m.exiting - id, justDone = m.justDone + id)
+            try {
+                delay(COMPLETE_HOLD_MS)
+                motion.update { it.copy(exiting = it.exiting + id) }
+                delay(EXIT_MS)
+                repo.complete(id)
+                motion.update { m ->
+                    m.copy(pending = m.pending - id, exiting = m.exiting - id, justDone = m.justDone + id)
+                }
+                // The slide-in must play exactly once — when the row lands. Expire the
+                // token after the spring settles, so re-expanding the section shows the
+                // rows parked, not flying in again.
+                delay(ENTER_SETTLE_MS)
+                motion.update { m -> m.copy(justDone = m.justDone - id) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "complete($id) failed", t)
+                motion.update { m -> m.copy(pending = m.pending - id, exiting = m.exiting - id) }
+            } finally {
+                motionJobs.remove(id)
             }
-            // The slide-in must play exactly once — when the row lands. Expire the
-            // token after the spring settles, so re-expanding the section shows the
-            // rows parked, not flying in again.
-            delay(ENTER_SETTLE_MS)
-            motion.update { m -> m.copy(justDone = m.justDone - id) }
-            motionJobs.remove(id)
         }
     }
 
@@ -168,17 +196,38 @@ class RemindersViewModel(
             motion.update { m ->
                 m.copy(pending = m.pending - id, exiting = m.exiting - id, justDone = m.justDone - id)
             }
+            // The completion write may already have landed before the cancel —
+            // once the cancelled job has settled, undo it if the row is completed.
+            // (restore() no-ops for rows that are not done.)
+            viewModelScope.launch {
+                try {
+                    job.join()
+                    repo.restore(id)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Log.e(TAG, "uncheck($id) restore failed", t)
+                }
+            }
             return
         }
         motionJobs[id] = viewModelScope.launch {
-            motion.update { m -> m.copy(exiting = m.exiting + id, justDone = m.justDone - id) }
-            delay(EXIT_MS)
-            repo.restore(id)
-            // Land with the slide-in from the left, mirroring the completion direction.
-            motion.update { m -> m.copy(exiting = m.exiting - id, justDone = m.justDone + id) }
-            delay(ENTER_SETTLE_MS)
-            motion.update { m -> m.copy(justDone = m.justDone - id) }
-            motionJobs.remove(id)
+            try {
+                motion.update { m -> m.copy(exiting = m.exiting + id, justDone = m.justDone - id) }
+                delay(EXIT_MS)
+                repo.restore(id)
+                // Land with the slide-in from the left, mirroring the completion direction.
+                motion.update { m -> m.copy(exiting = m.exiting - id, justDone = m.justDone + id) }
+                delay(ENTER_SETTLE_MS)
+                motion.update { m -> m.copy(justDone = m.justDone - id) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "uncheck($id) failed", t)
+                motion.update { m -> m.copy(exiting = m.exiting - id) }
+            } finally {
+                motionJobs.remove(id)
+            }
         }
     }
 
@@ -187,29 +236,44 @@ class RemindersViewModel(
     /** Editor entry point: resolves "Scheduled" previews to the series they mirror. */
     suspend fun editTarget(id: Long): Reminder? = repo.editTarget(id)
 
-    fun save(reminder: Reminder) = viewModelScope.launch { repo.save(reminder) }
-    fun delete(id: Long) = viewModelScope.launch { repo.delete(id) }
+    /** Fire-and-forget writes get one shared guard: a DB failure logs instead of
+     *  silently vanishing (the scope's default handler would otherwise crash). */
+    private fun guard(op: String, block: suspend () -> Unit): Job =
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "$op failed", t)
+            }
+        }
 
-    fun createList(name: String, colorIndex: Int, onCreated: (Long) -> Unit) =
-        viewModelScope.launch { onCreated(repo.createList(name, colorIndex)) }
+    fun save(reminder: Reminder) = guard("save") { repo.save(reminder) }
+    fun delete(id: Long) = guard("delete") { repo.delete(id) }
+
+    /** suspends to return the new row id: callers navigate to the list they just made. */
+    suspend fun createList(name: String, colorIndex: Int): Long = repo.createList(name, colorIndex)
 
     fun editList(id: Long, name: String, colorIndex: Int) =
-        viewModelScope.launch { repo.editList(id, name, colorIndex) }
+        guard("editList") { repo.editList(id, name, colorIndex) }
 
-    fun duplicateList(id: Long) = viewModelScope.launch { repo.duplicateList(id) }
+    fun duplicateList(id: Long) = guard("duplicateList") { repo.duplicateList(id) }
 
-    fun togglePin(list: ReminderList) = viewModelScope.launch { repo.setPinned(list.id, !list.pinned) }
+    fun togglePin(list: ReminderList) = guard("togglePin") { repo.setPinned(list.id, !list.pinned) }
 
-    fun reorderLists(orderedIds: List<Long>) = viewModelScope.launch { repo.reorderLists(orderedIds) }
+    fun reorderLists(orderedIds: List<Long>) = guard("reorderLists") { repo.reorderLists(orderedIds) }
 
-    fun deleteList(list: ReminderList) = viewModelScope.launch { repo.deleteList(list) }
+    fun deleteList(list: ReminderList) = guard("deleteList") { repo.deleteList(list) }
 
     private companion object {
+        const val TAG = "RemindersViewModel"
         const val COMPLETE_HOLD_MS = 3_000L
         const val EXIT_MS = 400L
         // Settle time of the slide-in spring (damping 0.75, stiffness 420).
         const val ENTER_SETTLE_MS = 700L
         const val KEY_BAR_STYLE = "bar_style"
+        const val KEY_HOME_VIEW = "home_view"
         const val KEY_LEFT_HANDED = "left_handed"
         const val KEY_SHAPE_IDS = "shape_ids"
     }

@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Reminder::class, ReminderList::class], version = 7, exportSchema = true)
+@Database(entities = [Reminder::class, ReminderList::class], version = 9, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class RemindMeDatabase : RoomDatabase() {
 
@@ -96,6 +96,26 @@ abstract class RemindMeDatabase : RoomDatabase() {
             }
         }
 
+        /** v8: the "Scheduled" host is flagged instead of matched by display name;
+         *  the oldest list still called "Scheduled" inherits the flag. */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lists ADD COLUMN isSystem INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE lists SET isSystem = 1 " +
+                        "WHERE name = 'Scheduled' " +
+                        "AND id = (SELECT MIN(id) FROM lists WHERE name = 'Scheduled')",
+                )
+            }
+        }
+
+        /** v9: urgent flag on reminders. Existing rows are never urgent. */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN urgent INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var instance: RemindMeDatabase? = null
 
@@ -110,7 +130,7 @@ abstract class RemindMeDatabase : RoomDatabase() {
                 )
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-                        MIGRATION_6_7,
+                        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                     )
                     .build()
                     .also { instance = it }

@@ -13,6 +13,10 @@ data class ReminderList(
     val position: Int = 0,
     /** Pinned groups sort above everything else on home. */
     val pinned: Boolean = false,
+    /** Marks the system-hosted "Scheduled" group. Identity is the FLAG, never the
+     *  display name — renaming any list (to or away from "Scheduled") cannot hand
+     *  host behavior to the wrong group. */
+    val isSystem: Boolean = false,
 )
 
 private val DuplicateSuffix = Regex("""(.*) \((\d+)\)""")

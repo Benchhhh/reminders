@@ -151,6 +151,33 @@ class NextTriggerTest {
         assertEquals(ZoneOffset.ofHours(1), after.offset)
     }
 
+    @Test
+    fun dailyOnGapDaySlidesPastTheGapOnTheSameDay() {
+        // Budapest spring-forward Sun 2026-03-29: 02:00 jumps to 03:00, so 02:30 does
+        // not exist that night. LocalDateTime.atZone shifts a gap time forward by the
+        // gap length, so the daily 02:30 fires at 03:30 the SAME day — it must not
+        // skip the day, and must not silently land an hour early/late on other days.
+        val r = reminder(LocalDateTime.of(2025, 1, 1, 2, 30), RepeatPreset.DAILY)
+        val next = localOf(NextTrigger.compute(r, at(2026, 3, 29, 1, 0)))
+        assertEquals(29, next.dayOfMonth)
+        assertEquals(3, next.hour)
+        assertEquals(30, next.minute)
+        assertEquals(ZoneOffset.ofHours(2), next.offset)
+    }
+
+    @Test
+    fun dailyOnFoldDayTakesTheFirstOccurrence() {
+        // Budapest fall-back Sun 2026-10-25: 03:00 CEST rolls back to 02:00 CET, so
+        // 02:30 happens twice. atZone keeps the earlier (CEST) occurrence, matching
+        // the reminder's original CEST-side schedule.
+        val r = reminder(LocalDateTime.of(2025, 1, 1, 2, 30), RepeatPreset.DAILY)
+        val next = localOf(NextTrigger.compute(r, at(2026, 10, 25, 1, 0)))
+        assertEquals(25, next.dayOfMonth)
+        assertEquals(2, next.hour)
+        assertEquals(30, next.minute)
+        assertEquals(ZoneOffset.ofHours(2), next.offset)
+    }
+
     /** "Scheduled" preview pattern: compute twice — the second pass takes the first
      *  occurrence as the reference "now", yielding the occurrence after it. */
     @Test

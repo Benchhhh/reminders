@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Empty rule set = back up everything (default), kept explicit for API 31+. -->
+<!-- Empty rule set = back up everything (default), kept explicit for API 31+.
+     Same rationale as backup_rules.xml: the DB travels, and launch/boot
+     rescheduling re-arms every restored reminder. -->
 <data-extraction-rules>
     <cloud-backup />
     <device-transfer />

@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePickerDefaults
@@ -92,10 +93,11 @@ fun ReminderEditor(
 
     // The system-hosted "Scheduled" group is never offered as a choice: it fills
     // itself with one derived preview per repeating group.
-    val pickableLists = lists.filterNot { it.name == RemindMeRepository.SCHEDULED_LIST }
+    val pickableLists = lists.filterNot { it.isSystem }
 
     var title by rememberSaveable { mutableStateOf(original?.title ?: "") }
     var notes by rememberSaveable { mutableStateOf(original?.notes ?: "") }
+    var urgent by rememberSaveable { mutableStateOf(original?.urgent ?: false) }
     var listId by rememberSaveable {
         mutableStateOf(original?.listId ?: presetListId ?: pickableLists.firstOrNull()?.id ?: 0L)
     }
@@ -112,11 +114,16 @@ fun ReminderEditor(
     }
     // End of a repeating series (epoch-day; NULL = never). Restored from the stored
     // endsAt instant by projecting it back through the reminder's own zone.
+    // A legacy/corrupt zoneId must not throw during initial composition — parse
+    // ONCE defensively and reuse the resolved zone everywhere (save included).
+    val storedZone = remember(original) {
+        runCatching { ZoneId.of(original?.zoneId ?: "") }.getOrElse { ZoneId.systemDefault() }
+    }
     var endEpochDay by rememberSaveable {
         mutableStateOf<Long?>(
             original?.let { o ->
                 o.endsAt?.let {
-                    Instant.ofEpochMilli(it).atZone(ZoneId.of(o.zoneId)).toLocalDate().toEpochDay()
+                    Instant.ofEpochMilli(it).atZone(storedZone).toLocalDate().toEpochDay()
                 }
             },
         )
@@ -176,12 +183,14 @@ fun ReminderEditor(
         }
     }
 
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
-    var showEndPicker by remember { mutableStateOf(false) }
-    var repeatMenuOpen by remember { mutableStateOf(false) }
-    var listMenuOpen by remember { mutableStateOf(false) }
-    var newListOpen by remember { mutableStateOf(false) }
+    // rememberSaveable: rotating while a picker/menu is open used to drop it and
+    // its pending selection.
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
+    var showEndPicker by rememberSaveable { mutableStateOf(false) }
+    var repeatMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var listMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var newListOpen by rememberSaveable { mutableStateOf(false) }
 
     // The ModalBottomSheet is the container now: shape, color, tonal elevation, and
     // drag handle all come from the sheet. The form is its scrollable content — the
@@ -206,14 +215,36 @@ fun ReminderEditor(
             Spacer(Modifier.weight(1f))
             Button(
                 onClick = {
-                    val zoneForSave = original?.zoneId ?: ZoneId.systemDefault().id
+                    val zoneForSave = storedZone.id
+                    // A picked time that has already passed would create a ghost
+                    // "Overdue" row that fires its alarm the second it is saved —
+                    // roll it to the same time tomorrow instead.
+                    var saveDate = date
+                    // Roll-forward only applies to a selection made/changed in this
+                    // session. Editing an already-past reminder (e.g. just toggling
+                    // Urgent on a fired one-shot) must keep its stored instant —
+                    // otherwise saving silently jumps the row to tomorrow.
+                    val origPicked = original?.takeIf { it.localTime != 0L }?.let {
+                        Instant.ofEpochMilli(it.localTime).atZone(ZoneOffset.UTC)
+                    }
+                    val untouchedOriginal = origPicked != null &&
+                        origPicked.toLocalDate() == date && origPicked.toLocalTime() == time
+                    if (!untouchedOriginal && (hasSchedule || repeat != RepeatPreset.NONE) &&
+                        // Wall-clock comparison: localTime stores the picked wall time
+                        // encoded as UTC, so comparing that encoding to Instant.now()
+                        // would misjudge "past" by the whole zone offset (in ET every
+                        // same-day pick looked past and rolled to tomorrow).
+                        LocalDateTime.of(saveDate, time).isBefore(LocalDateTime.now())
+                    ) {
+                        saveDate = saveDate.plusDays(1)
+                    }
                     onSave(
                         (original ?: Reminder(title = "", listId = 0, localTime = 0, zoneId = "")).copy(
                             title = title.trim(),
                             notes = notes.trim(),
                             listId = listId,
                             localTime = if (hasSchedule || repeat != RepeatPreset.NONE)
-                                LocalDateTime.of(date, time).toInstant(ZoneOffset.UTC).toEpochMilli()
+                                LocalDateTime.of(saveDate, time).toInstant(ZoneOffset.UTC).toEpochMilli()
                             else 0L, // no date, no time, no repeat: reminder without a notification
                             zoneId = zoneForSave,
                             repeat = repeat,
@@ -222,6 +253,7 @@ fun ReminderEditor(
                                 ZonedDateTime.of(LocalDate.ofEpochDay(it), LocalTime.MAX, ZoneId.of(zoneForSave))
                                     .toInstant().toEpochMilli()
                             },
+                            urgent = urgent,
                         )
                     )
                 },
@@ -242,6 +274,27 @@ fun ReminderEditor(
             label = { Text("Notes (optional)") },
             modifier = Modifier.fillMaxWidth(),
         )
+        // Urgent: alarm-style firing + persistent live notification after dismiss
+        // (see Notifier). The switch works for one-shots and repeats alike; a
+        // repeating reminder fires urgent with EVERY occurrence.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Urgent Reminder", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Fires as an alarm; dismissing it keeps a live notification until you complete the reminder",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(checked = urgent, onCheckedChange = { urgent = it })
+        }
 
         FullWidthPill(
             "Date",
@@ -357,11 +410,11 @@ fun ReminderEditor(
             )
         }
 
-        // Group: same full-width dropdown treatment.
+        // List: same full-width dropdown treatment.
         Box {
             FullWidthPill(
-                "Group",
-                lists.firstOrNull { it.id == listId }?.name ?: "Choose group",
+                "List",
+                lists.firstOrNull { it.id == listId }?.name ?: "Choose list",
                 expanded = listMenuOpen,
             ) { listMenuOpen = true }
             ExpressiveMenu(expanded = listMenuOpen, onDismissRequest = { listMenuOpen = false }) {
@@ -378,7 +431,7 @@ fun ReminderEditor(
                 }
                 ExpressiveMenuDivider()
                 ExpressiveMenuItem(
-                    label = "New group…",
+                    label = "New list…",
                     leading = { Icon(Icons.Rounded.Add, null) },
                     onClick = {
                         listMenuOpen = false

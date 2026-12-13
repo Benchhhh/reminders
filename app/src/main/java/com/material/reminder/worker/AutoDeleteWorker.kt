@@ -51,11 +51,13 @@ class AutoDeleteWorker(appContext: Context, params: WorkerParameters) :
         }
 
         /** Immediate sweep (app launch), so elapsed rows vanish without waiting for
-         *  the periodic slot. */
+         *  the periodic slot. KEEP, not REPLACE: a sweep already running is doing the
+         *  same job — REPLACE would cancel it mid-flight and start over on every
+         *  cold start, which also churns WorkManager's DB for nothing. */
         fun runNow(context: Context) {
             WorkManager.getInstance(context).enqueueUniqueWork(
                 UNIQUE_NOW,
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<AutoDeleteWorker>().build(),
             )
         }

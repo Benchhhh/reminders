@@ -1,3 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Empty content = include everything, for API <= 30. -->
+<!-- Empty content = include everything, for API <= 30.
+     The Room DB (reminders + lists) is deliberately included: users keep their
+     schedule across a restore. Restored rows have no live alarms, but the app
+     reschedules everything at launch (RescheduleWorker) and on BOOT_COMPLETED
+     (BootReceiver), so a restored database re-arms itself. -->
 <full-backup-content />

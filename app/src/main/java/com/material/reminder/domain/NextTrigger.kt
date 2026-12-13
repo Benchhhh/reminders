@@ -23,22 +23,28 @@ object NextTrigger {
     /**
      * Next alarm instant (epoch-milli) for [reminder] as seen from [now],
      * or null when nothing will ever fire again (overdue one-shot, empty custom
-     * mask, or an out-of-range repeat anchor). Note: [Reminder.endsAt] is NOT
-     * consulted here — series ending is enforced by RemindMeRepository, which
-     * disarms rows whose trigger falls past the end date.
+     * mask, an out-of-range repeat anchor, or a series whose next beat falls
+     * past [Reminder.endsAt]). The endsAt clamp lives HERE so every consumer —
+     * save, restore, snooze, fire, reschedule — gets the guard, not just the
+     * repository's nextOccurrence path.
      */
     fun compute(reminder: Reminder, now: ZonedDateTime): Long? {
-        reminder.snoozedUntil?.let { if (it > now.toInstant().toEpochMilli()) return it }
+        reminder.snoozedUntil?.let {
+            if (it > now.toInstant().toEpochMilli()) {
+                return endsGuard(reminder, it)
+            }
+        }
 
         val zone = ZoneId.of(reminder.zoneId)
         val t = now.withZoneSameInstant(zone)
         val wall = wallClock(reminder)
         val time = wall.toLocalTime()
 
-        // CUSTOM series start no earlier than their picked date: a Wed/Thu/Fri plan
+        // Every series starts no earlier than its picked date: a monthly-on-the-15th
+        // saved with a 2027 start must not fire in Dec 2026, and a Wed/Thu/Fri plan
         // picked on a Thursday opens on that Thursday, not the Wednesday before it.
-        val customFloor = maxOf(wall.toLocalDate(), t.toLocalDate())
-        return nextFor(reminder, t, time, zone, customFloor)
+        val floorDate = maxOf(wall.toLocalDate(), t.toLocalDate())
+        val result = nextFor(reminder, t, time, zone, floorDate)
             ?: reminder.repeat.let { r ->
                 // Only a repeating row reaches nextFor with a null result for
                 // "broken anchor" — one-shots keep the past-due contract below.
@@ -46,7 +52,12 @@ object NextTrigger {
                     wall.atZone(zone).takeIf { it.isAfter(t) }?.toInstant()?.toEpochMilli()
                 } else null
             }
+        return endsGuard(reminder, result)
     }
+
+    /** Null when [instant] is past the series end; otherwise passes it through. */
+    private fun endsGuard(r: Reminder, instant: Long?): Long? =
+        if (instant != null && r.endsAt != null && instant > r.endsAt) null else instant
 
     /**
      * Chain arithmetic: the next occurrence of [reminder]'s pattern strictly after the
@@ -63,31 +74,31 @@ object NextTrigger {
     }
 
     /**
-     * One shared pattern matcher for [compute] and [after]. [customFloor] is the
-     * earliest date a CUSTOM series may open on. Any broken repeat parameter
-     * (empty custom mask, WEEKLY anchor outside 1..7, MONTHLY anchor 0) returns
-     * null instead of scanning forever.
+     * One shared pattern matcher for [compute] and [after]. [floorDate] is the
+     * earliest date a series may open on (its picked start date, clamped to
+     * today). Any broken repeat parameter (empty custom mask, WEEKLY anchor
+     * outside 1..7, MONTHLY anchor 0) returns null instead of scanning forever.
      */
     private fun nextFor(
         r: Reminder,
         t: ZonedDateTime,
         time: LocalTime,
         zone: ZoneId,
-        customFloor: LocalDate,
+        floorDate: LocalDate,
     ): Long? = when (r.repeat) {
         RepeatPreset.NONE -> null
-        RepeatPreset.DAILY -> scan(t.toLocalDate(), time, zone, t) { true }
-        RepeatPreset.WEEKDAYS -> scan(t.toLocalDate(), time, zone, t) { it.dayOfWeek.value <= 5 }
-        RepeatPreset.WEEKENDS -> scan(t.toLocalDate(), time, zone, t) { it.dayOfWeek.value >= 6 }
+        RepeatPreset.DAILY -> scan(floorDate, time, zone, t) { true }
+        RepeatPreset.WEEKDAYS -> scan(floorDate, time, zone, t) { it.dayOfWeek.value <= 5 }
+        RepeatPreset.WEEKENDS -> scan(floorDate, time, zone, t) { it.dayOfWeek.value >= 6 }
         RepeatPreset.WEEKLY ->
             if (r.repeatAnchor < 1 || r.repeatAnchor > 7) null
-            else scan(t.toLocalDate(), time, zone, t) { it.dayOfWeek.value == r.repeatAnchor }
+            else scan(floorDate, time, zone, t) { it.dayOfWeek.value == r.repeatAnchor }
         RepeatPreset.MONTHLY ->
             if (r.repeatAnchor < 1) null
-            else nextMonthly(t.toLocalDate(), time, zone, t, r.repeatAnchor)
+            else nextMonthly(floorDate, time, zone, t, r.repeatAnchor)
         RepeatPreset.CUSTOM ->
             if (r.repeatAnchor and 0x7F == 0) null
-            else scan(customFloor, time, zone, t) {
+            else scan(floorDate, time, zone, t) {
                 r.repeatAnchor and (1 shl (it.dayOfWeek.value - 1)) != 0
             }
     }
