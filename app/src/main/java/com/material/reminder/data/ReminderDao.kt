@@ -11,16 +11,19 @@ import kotlinx.coroutines.flow.Flow
 interface ReminderDao {
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 0 " +
+        "SELECT * FROM reminders WHERE done = 0 AND deleted = 0 " +
             "ORDER BY nextTriggerAt IS NULL, nextTriggerAt ASC"
     )
     fun observeUpcoming(): Flow<List<Reminder>>
 
-    @Query("SELECT * FROM reminders WHERE done = 1 ORDER BY COALESCE(spawnedFrom, id) DESC, id DESC")
+    @Query(
+        "SELECT * FROM reminders WHERE done = 1 AND deleted = 0 " +
+            "ORDER BY COALESCE(spawnedFrom, id) DESC, id DESC"
+    )
     fun observeCompleted(): Flow<List<Reminder>>
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 0 AND nextTriggerAt IS NOT NULL " +
+        "SELECT * FROM reminders WHERE done = 0 AND deleted = 0 AND nextTriggerAt IS NOT NULL " +
             "AND mirrorOf IS NULL " +
             "ORDER BY nextTriggerAt ASC LIMIT :limit"
     )
@@ -66,8 +69,17 @@ interface ReminderDao {
     suspend fun countInList(listId: Long): Int
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 1 AND completedAt IS NOT NULL " +
+        "SELECT * FROM reminders WHERE done = 1 AND deleted = 0 AND completedAt IS NOT NULL " +
             "AND completedAt <= :cutoff"
     )
     suspend fun expiredCompleted(cutoff: Long): List<Reminder>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 1 AND deleted = 1 " +
+            "ORDER BY COALESCE(deletedAt, completedAt, id) DESC, id DESC"
+    )
+    fun observeDeleted(): Flow<List<Reminder>>
+
+    @Query("UPDATE reminders SET deleted = 1, deletedAt = :now WHERE id IN (:ids)")
+    suspend fun markDeleted(ids: List<Long>, now: Long)
 }

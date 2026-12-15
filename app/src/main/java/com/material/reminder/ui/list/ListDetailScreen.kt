@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FabPosition
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFloatingActionButton
@@ -46,6 +48,8 @@ fun ListDetailScreen(
     list: ReminderList,
     state: RemindersViewModel.UiState,
     highlightReminderId: Long? = null,
+    leftHanded: Boolean = false,
+    inlineBar: Boolean = false,
     onBack: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (Reminder) -> Unit,
@@ -53,9 +57,11 @@ fun ListDetailScreen(
     onUncheck: (Long) -> Unit,
     onDelete: (Long) -> Unit,
     onToggleCompleted: () -> Unit,
+    onToggleDeleted: () -> Unit,
 ) {
     val upcoming = state.upcoming.filter { it.listId == list.id }
     val completed = state.completed.filter { it.listId == list.id }
+    val deleted = state.deleted.filter { it.listId == list.id }
 
     // On the system-hosted "Scheduled" page, preview rows belong to their series'
     // group: show that group's name above the row instead of repeating "Scheduled".
@@ -70,6 +76,10 @@ fun ListDetailScreen(
     }
 
     Scaffold(
+        // Same home-screen mirror: the dial side keeps the button, so the group
+        // page's add button follows the left-handed preference too.
+        floatingActionButtonPosition =
+            if (leftHanded) FabPosition.Start else FabPosition.End,
         topBar = {
             MediumTopAppBar(
                 title = {
@@ -92,24 +102,31 @@ fun ListDetailScreen(
             // The system-hosted "Scheduled" group fills itself with previews of the
             // repeating groups; adding directly there would duplicate them.
             if (!list.isSystem) {
-                // Same press squash as the home SpeedDialFab (0.88 on a spring), without
-                // its shape morph or Add→Close glyph swap: this FAB acts immediately.
-                val interactionSource = remember { MutableInteractionSource() }
-                val pressed by interactionSource.collectIsPressedAsState()
-                val pressScale by animateFloatAsState(
-                    targetValue = if (pressed) 0.88f else 1f,
-                    animationSpec = spring(dampingRatio = 0.6f),
-                    label = "fab-press-scale",
-                )
-                LargeFloatingActionButton(
-                    onClick = onAdd,
-                    interactionSource = interactionSource,
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = pressScale
-                        scaleY = pressScale
-                    },
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New reminder")
+                if (inlineBar) {
+                    // Inline preference: the home bar's + segment stands alone here —
+                    // same 48 dp tonal circle and springy press as the inline add,
+                    // no dial so no Add→Close morph.
+                    AddSegment(open = false, onClick = onAdd, modifier = Modifier.size(48.dp))
+                } else {
+                    // Same press squash as the home SpeedDialFab (0.88 on a spring), without
+                    // its shape morph or Add→Close glyph swap: this FAB acts immediately.
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val pressed by interactionSource.collectIsPressedAsState()
+                    val pressScale by animateFloatAsState(
+                        targetValue = if (pressed) 0.88f else 1f,
+                        animationSpec = spring(dampingRatio = 0.6f),
+                        label = "fab-press-scale",
+                    )
+                    LargeFloatingActionButton(
+                        onClick = onAdd,
+                        interactionSource = interactionSource,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = pressScale
+                            scaleY = pressScale
+                        },
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "New reminder")
+                    }
                 }
             }
         },
@@ -153,9 +170,11 @@ fun ListDetailScreen(
             }
             completedSection(
                 completed = completed,
+                deleted = deleted,
                 state = state,
                 listNameFor = { r -> if (scheduledHost) ownerName(r) else "" },
                 onToggleCompleted = onToggleCompleted,
+                onToggleDeleted = onToggleDeleted,
                 onUncheck = onUncheck,
                 onEdit = onEdit,
                 onDelete = onDelete,

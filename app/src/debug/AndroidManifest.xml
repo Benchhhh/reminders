@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds run the native heap under MTE SYNC mode (precise fault address
+     + allocation/deallocation stack traces in the tombstone) instead of the
+     production "async" from the main manifest. No-op on non-MTE devices.
+     Mirrors the official pattern: developer.android.com/ndk/guides/arm-mte -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <application
+        android:memtagMode="sync"
+        tools:replace="android:memtagMode" />
+</manifest>

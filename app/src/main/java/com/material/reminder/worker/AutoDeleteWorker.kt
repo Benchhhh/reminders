@@ -31,7 +31,7 @@ class AutoDeleteWorker(appContext: Context, params: WorkerParameters) :
                 .getString(AutoDeleteWindow.PREF_KEY, null),
         )
         if (window.days > 0) {
-            app.repository.pruneExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
+            app.repository.trashExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
         }
         Result.success()
     }

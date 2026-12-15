@@ -64,4 +64,10 @@ data class Reminder(
      *  notification that lasts until the reminder is completed (see Notifier.startLive).
      *  Every occurrence of a repeating series fires with the same behavior. */
     val urgent: Boolean = false,
+    /** The auto-delete sweep moved this completed row out of the Completed section
+     *  into the Deleted one (kept, not removed). False for every other row. */
+    val deleted: Boolean = false,
+    /** Epoch-milli when the sweep moved it to the Deleted section; orders that
+     *  section (the DAO falls back to [completedAt] when it is null). */
+    val deletedAt: Long? = null,
 )

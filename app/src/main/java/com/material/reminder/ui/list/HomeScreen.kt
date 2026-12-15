@@ -4,8 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,8 +35,10 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -56,16 +60,20 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -88,6 +96,7 @@ import com.material.reminder.ui.settings.homeCandidate
 import com.material.reminder.ui.ListEditorDialog
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import java.time.format.DateTimeFormatter
@@ -118,6 +127,7 @@ fun HomeScreen(
     onDelete: (Long) -> Unit,
     onQuery: (String) -> Unit,
     onToggleCompleted: () -> Unit,
+    onToggleDeleted: () -> Unit,
     onListRename: (id: Long, name: String, colorIndex: Int) -> Unit,
     onListDuplicate: (Long) -> Unit,
     onListPin: (ReminderList) -> Unit,
@@ -127,6 +137,8 @@ fun HomeScreen(
     barStyle: BarStyle,
     /** Settings ▸ General: adaptive home section, or a pinned Today/Upcoming/To Do. */
     homeView: HomeView,
+    /** Settings ▸ Appearance: search pill + FAB merge into one inline 75/25 group. */
+    inlineBar: Boolean,
     /** True while Home is the visible surface; pages slide over the permanent layer. */
     homeVisible: Boolean,
     /** True from the instant a page has FULLY covered Home until Home is back
@@ -137,6 +149,26 @@ fun HomeScreen(
     leftHanded: Boolean,
 ) {
     var searchActive by rememberSaveable { mutableStateOf(false) }
+    // Hoisted from SpeedDialFab: inline mode's + segment toggles the same dial.
+    var dialOpen by rememberSaveable { mutableStateOf(false) }
+    // Tapping the search bar while the dial is open closes the menu FIRST and
+    // only then lets the button shrink into the pill: one recomposition that
+    // flips both collapses menu and button together, which reads as the whole
+    // control vanishing instead of the menu folding back into the button.
+    // Two beats: dialOpen=false now (items retract, ~fast spring), searchActive
+    // after the fold settles (button shrink-out + pill expansion).
+    val uiScope = rememberCoroutineScope()
+    fun activateSearch() {
+        if (dialOpen) {
+            dialOpen = false
+            uiScope.launch {
+                delay(220) // > fastEffects fold time; button stays until items land
+                searchActive = true
+            }
+        } else {
+            searchActive = true
+        }
+    }
     val searching = state.query.isNotBlank()
     val motion = MaterialTheme.motionScheme
     val searchFocus = remember { FocusRequester() }
@@ -158,9 +190,24 @@ fun HomeScreen(
     // the pill too — same as clicking outside it.
     val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     var imeWasUp by remember { mutableStateOf(false) }
+    var imePeak by remember { mutableIntStateOf(0) }
     LaunchedEffect(imeBottom > 0) {
-        if (imeWasUp && imeBottom == 0 && searchActive) searchActive = false
-        imeWasUp = imeBottom > 0
+        val imeUpNow = imeBottom > 0
+        if (imeWasUp && !imeUpNow && searchActive) {
+            // Jump-to-zero IMEs (and tap-away, which unfocuses before hiding):
+            // fold the pill the moment the keyboard is gone.
+            searchActive = false
+        }
+        imeWasUp = imeUpNow
+    }
+    LaunchedEffect(imeBottom) {
+        if (imeBottom > imePeak) imePeak = imeBottom
+        // Slide-out IMEs (back gesture / back key): the keyboard drops gradually,
+        // so a clear drop from its peak means it is leaving — fold the pill right
+        // then, while the keyboard is still sliding, exactly like tap-away. The
+        // keyboard's own fall is system-driven and cannot be animated differently.
+        if (searchActive && imeBottom in 1..<imePeak - 200) searchActive = false
+        if (imeBottom == 0) imePeak = 0
     }
     // Long-press context menu over a group row + the dialogs/sheet it opens.
     var listMenu by remember { mutableStateOf<ListMenuAnchor?>(null) }
@@ -168,12 +215,35 @@ fun HomeScreen(
     var deleteTarget by remember { mutableStateOf<ReminderList?>(null) }
     var moveOpen by remember { mutableStateOf(false) }
     // Clearance kept on the side the dial occupies (left in left-handed mode).
-    val pillClearance by animateDpAsState(
-        if (searchActive) 16.dp else 132.dp, // 132 = Large FAB (96) + its margin (16) + gap (20)
-        // Gentle spring: a small overshoot, then settles fast.
-        spring(dampingRatio = 0.62f, stiffness = 420f),
-        label = "searchPillEnd",
-    )
+    // Classic mode: the pill's expansion is held briefly behind the FAB's
+    // shrink-out instead of starting at the same instant. Starting together,
+    // the pill's edge slides into the still-diminishing button and they read
+    // as clipping; a short hold lets the button clear its corner first and the
+    // pill flows into the space it vacates — one coordinated move, as if the
+    // expansion knows the button was there. The hold only needs to outpace the
+    // pill edge, not the whole exit: 90 ms is enough that the button has
+    // visibly narrowed before the edge arrives, still reading as one move. Inline mode
+    // needs none: the + shares the Row, so layout frees the slot cooperatively.
+    var pillExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(searchActive, inlineBar) {
+        if (!searchActive) {
+            pillExpanded = false
+        } else if (inlineBar) {
+            pillExpanded = true
+        } else {
+            delay(90)
+            pillExpanded = true
+        }
+    }
+    // Same width spring as the inline bar's split (see InlineBottomBar): the
+    // classic pill now eases open/closed with a matching light overshoot
+    // instead of snapping, so both layouts share one feel. 120 = Large FAB
+    // (96) + its margin (16) + gap (8).
+    val pillClearance = animateDpAsState(
+        targetValue = if (pillExpanded) 16.dp else 120.dp,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 300f),
+        label = "classicPillClearance",
+    ).value
 
     // Overlay root for the context menu: origin at (0,0) of the window, so row
     // positionInRoot values double as offsets inside it.
@@ -185,14 +255,38 @@ fun HomeScreen(
         floatingActionButton = {
             AnimatedVisibility(
                 visible = !searchActive,
-                enter = scaleIn(motion.fastEffectsSpec()) + fadeIn(motion.fastEffectsSpec()),
-                exit = scaleOut(motion.fastEffectsSpec()) + fadeOut(motion.fastEffectsSpec()),
+                // Enter grows from the same pinned pivot as the exit (see below):
+                // with the default container-center pivot the button drifts while
+                // growing, which reads as a slight angle.
+                enter = scaleIn(
+                    // Same spring family as the inline bar's width split and the
+                    // classic pill clearance, so the button bouncing back in after
+                    // search closes matches the pill's spring exactly.
+                    spring(dampingRatio = 0.45f, stiffness = 300f),
+                    initialScale = 0.8f,
+                    transformOrigin = TransformOrigin(if (leftHanded) 0.375f else 0.625f, 0.571f),
+                ) + fadeIn(motion.fastEffectsSpec()),
+                // Close = pure shrink-out, mirroring the bar's + segment. The pivot
+                // is pinned to the painted button's center: the dial's layout box
+                // is 384x336 px with the 288 px button in its bottom-right corner
+                // (uiautomator-measured), so the default center pivot sits 48 px
+                // left of the button and the shrink visibly drifts toward the pill.
+                // Fractions: button center at (0.625, 0.571) of the box.
+                exit = scaleOut(
+                    motion.fastEffectsSpec(),
+                    transformOrigin = TransformOrigin(if (leftHanded) 0.375f else 0.625f, 0.571f),
+                ),
             ) {
                 SpeedDialFab(
                     onNewGroup = onNewGroup,
                     onNewReminder = onAdd,
                     onSettings = onOpenSettings,
                     leftHanded = leftHanded,
+                    expanded = dialOpen,
+                    onExpandedChange = { dialOpen = it },
+                    // Inline: the slot stays (menu anchors unchanged) but paints nothing;
+                    // the bar's + segment is the visible control.
+                    buttonVisible = !inlineBar,
                 )
             }
         },
@@ -408,11 +502,13 @@ fun HomeScreen(
 
                     completedSection(
                         completed = state.completed,
+                        deleted = state.deleted,
                         state = state,
                         listNameFor = { r ->
                             state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty()
                         },
                         onToggleCompleted = onToggleCompleted,
+                        onToggleDeleted = onToggleDeleted,
                         onUncheck = onUncheck,
                         onEdit = onEdit,
                         onDelete = onDelete,
@@ -433,26 +529,45 @@ fun HomeScreen(
                         ),
                 )
             }
-            SearchPill(
-                query = state.query,
-                onQuery = onQuery,
-                active = searchActive,
-                onActivate = { searchActive = true },
-                focusRequester = searchFocus,
-                modifier = Modifier
-                    .align(if (leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .safeDrawingPadding()
-                    .imePadding()
-                    .padding(
-                        // The open/close spring overshoots: on its way to 16dp clearance
-                        // dips ~20dp below zero, and negative padding is a hard crash.
-                        // Clamp so the bounce just hugs the screen edge.
-                        start = if (leftHanded) pillClearance.coerceAtLeast(0.dp) else 16.dp,
-                        end = if (leftHanded) 16.dp else pillClearance.coerceAtLeast(0.dp),
-                        bottom = 16.dp, // classic margin; the dial's y offset aligns to this line
-                    ),
-            )
+            if (inlineBar) {
+                InlineBottomBar(
+                    query = state.query,
+                    onQuery = onQuery,
+                    active = searchActive,
+                    onActivate = { activateSearch() },
+                    searchFocus = searchFocus,
+                    dialOpen = dialOpen,
+                    onDialToggle = { dialOpen = !dialOpen },
+                    leftHanded = leftHanded,
+                    modifier = Modifier
+                        .align(if (leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .safeDrawingPadding()
+                        .imePadding()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                )
+            } else {
+                SearchPill(
+                    query = state.query,
+                    onQuery = onQuery,
+                    active = searchActive,
+                    onActivate = { activateSearch() },
+                    focusRequester = searchFocus,
+                    modifier = Modifier
+                        .align(if (leftHanded) Alignment.BottomEnd else Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .safeDrawingPadding()
+                        .imePadding()
+                        .padding(
+                            // The open/close spring overshoots: on its way to 16dp clearance
+                            // dips ~20dp below zero, and negative padding is a hard crash.
+                            // Clamp so the bounce just hugs the screen edge.
+                            start = if (leftHanded) pillClearance.coerceAtLeast(0.dp) else 16.dp,
+                            end = if (leftHanded) 16.dp else pillClearance.coerceAtLeast(0.dp),
+                            bottom = 16.dp, // classic margin; the dial's y offset aligns to this line
+                        ),
+                )
+            }
         }
     }
 
@@ -564,6 +679,7 @@ private fun SearchPill(
     active: Boolean,
     onActivate: () -> Unit,
     focusRequester: FocusRequester,
+    shape: Shape = CircleShape,
     modifier: Modifier = Modifier,
 ) {
     // Springy press: the pill dips while your finger is down, springs back on release.
@@ -583,14 +699,14 @@ private fun SearchPill(
                 enabled = !active,
                 onClick = onActivate,
             ),
-        shape = CircleShape,
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         // Height grows smoothly when the query wraps to more lines.
         Row(
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .animateContentSize(spring(dampingRatio = 0.7f, stiffness = 420f)),
+                .animateContentSize(spring(dampingRatio = 0.55f, stiffness = 420f)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -697,4 +813,134 @@ private fun SubduedNote(text: String, start: Dp) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = start, top = 4.dp, bottom = 4.dp),
     )
+}
+
+/**
+ * Inline bottom bar (Settings ▸ Appearance ▸ Inline search and add): the search pill
+ * and the add button share the bottom bar as two independent capsules — 75/25
+ * (weights 3:1) across the ButtonGroup's standard 4 dp gap. Behaviour is
+ * identical to the classic pair:
+ * tapping search expands it across the whole bar (the + scales away) and tapping the
+ * + opens the same staggered speed dial, which still anchors above the now-invisible
+ * FAB slot at the bar's edge. Left-handed mode swaps the two sides.
+ */
+@Composable
+private fun InlineBottomBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    active: Boolean,
+    onActivate: () -> Unit,
+    searchFocus: FocusRequester,
+    dialOpen: Boolean,
+    onDialToggle: () -> Unit,
+    leftHanded: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val motion = MaterialTheme.motionScheme
+    // The width jump when the + slot leaves/returns is constraint-driven
+    // (Row weights), and animateContentSize never animates those — it snaps.
+    // Animate the split itself instead: pill keeps `split`, the + slot keeps
+    // its complement so the total stays 4 and both segments travel together
+    // through the bounce. 0.35 damping = a clearly visible overshoot.
+    val split = animateFloatAsState(
+        targetValue = if (active) 4f else 3f,
+        animationSpec = spring(dampingRatio = 0.45f, stiffness = 300f),
+        label = "inlineWidthSplit",
+    )
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(4.dp), // ButtonGroup's between-space
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+    val pill: @Composable RowScope.() -> Unit = {
+        SearchPill(
+            query = query,
+            onQuery = onQuery,
+            active = active,
+            onActivate = onActivate,
+            focusRequester = searchFocus,
+            modifier = Modifier
+                .weight(split.value),
+            )
+        }
+        val plus: @Composable RowScope.() -> Unit = {
+            AnimatedVisibility(
+                visible = !active,
+                // Not a 0→1 grow: the segment blooms in place (0.8→1) so its motion
+                // runs INSIDE the pill's width spring instead of trailing it — the
+                // same "already there, just scaling" read the large FAB's reveal has,
+                // which on a small segment a full 0-scale entrance can never match.
+                enter = scaleIn(motion.fastEffectsSpec(), initialScale = 0.8f) +
+                    fadeIn(motion.fastEffectsSpec()),
+                // A 0.8 target is too subtle to read as shrinking — the segment
+                // visibly shrinks all the way to nothing, no fade anywhere.
+                exit = scaleOut(motion.fastEffectsSpec()),
+                // Weight must be STRICTLY positive and the split spring
+                // overshoots past 4, so floor at a sliver, not 0 — the segment
+                // is already scaled to nothing by scaleOut at that moment.
+                modifier = Modifier.weight((4f - split.value).coerceAtLeast(0.01f)),
+            ) {
+                AddSegment(
+                    open = dialOpen,
+                    onClick = onDialToggle,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+        if (leftHanded) {
+            plus()
+            pill()
+        } else {
+            pill()
+            plus()
+        }
+    }
+}
+
+/**
+ * The inline group's add segment: carries the large FAB's identity — same
+ * primaryContainer tonal pair and Add↔Close 90° morph — on the pill-sized line
+ * it shares with the search segment, and keeps the springy press character.
+ * Internal: the group page's compact add button reuses it (open=false there).
+ */
+@Composable
+internal fun AddSegment(
+    open: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = CircleShape,
+) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        if (pressed) 0.96f else 1f,
+        spring(dampingRatio = 0.65f, stiffness = 550f),
+        label = "inlineAddPress",
+    )
+    val rotation by animateFloatAsState(
+        if (open) 90f else 0f,
+        spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMedium),
+        label = "inlineAddIcon",
+    )
+    Surface(
+        onClick = onClick,
+        modifier = modifier.scale(pressScale),
+        shape = shape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        interactionSource = source,
+    ) {
+        // Same content box as the idle pill (12 dp + 24 dp icon) so both segments
+        // sit on one 48 dp line.
+        Box(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (open) Icons.Rounded.Close else Icons.Rounded.Add,
+                contentDescription = if (open) "Close" else "Add",
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.graphicsLayer { rotationZ = rotation },
+            )
+        }
+    }
 }

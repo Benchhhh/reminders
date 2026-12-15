@@ -30,9 +30,12 @@ class RemindersViewModel(
     data class UiState(
         val upcoming: List<Reminder> = emptyList(),
         val completed: List<Reminder> = emptyList(),
+        val deleted: List<Reminder> = emptyList(),
         val lists: List<ReminderList> = emptyList(),
         val query: String = "",
         val showCompleted: Boolean = false,
+        /** Deleted-section toggle; mutually exclusive with [showCompleted]. */
+        val showDeleted: Boolean = false,
         /** Ticked but not yet written — show checked, keep in place. */
         val pendingDone: Set<Long> = emptySet(),
         /** Playing the shrink-out; row leaves the section when the write lands. */
@@ -47,7 +50,11 @@ class RemindersViewModel(
         val justDone: Set<Long> = emptySet(),
     )
 
-    private data class Filters(val query: String = "", val showCompleted: Boolean = false)
+    private data class Filters(
+        val query: String = "",
+        val showCompleted: Boolean = false,
+        val showDeleted: Boolean = false,
+    )
 
     private val filters = MutableStateFlow(Filters())
     private val motion = MutableStateFlow(Motion())
@@ -84,6 +91,15 @@ class RemindersViewModel(
         homeViewFlow.value = view
     }
 
+    /** Home bottom bar: classic FAB + search pill, or the inline search/add group. */
+    private val inlineBarFlow = MutableStateFlow(prefs.getBoolean(KEY_INLINE_BAR, false))
+    val inlineBar: StateFlow<Boolean> = inlineBarFlow
+
+    fun setInlineBar(on: Boolean) {
+        prefs.edit().putBoolean(KEY_INLINE_BAR, on).apply()
+        inlineBarFlow.value = on
+    }
+
     private val accessibilityFlow = MutableStateFlow(
         AccessibilityPrefs(
             leftHanded = prefs.getBoolean(KEY_LEFT_HANDED, false),
@@ -115,7 +131,7 @@ class RemindersViewModel(
             // Sweep right away so rows already past the new window vanish without
             // waiting for the periodic worker.
             viewModelScope.launch {
-                repo.pruneExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
+                repo.trashExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
             }
         }
     }
@@ -126,34 +142,48 @@ class RemindersViewModel(
      * the only filters left here are search + the completed toggle.
      */
     val state: StateFlow<UiState> = combine(
-        repo.observeUpcoming(),
-        repo.observeCompleted(),
-        repo.observeLists(),
-        filters,
-        motion,
-    ) { upcoming, completed, lists, f, mo ->
-        UiState(
-            upcoming = upcoming.filter { r ->
-                f.query.isBlank() ||
-                    r.title.contains(f.query, ignoreCase = true) ||
-                    r.notes.contains(f.query, ignoreCase = true)
-            },
-            completed = completed,
-            lists = lists,
-            query = f.query,
-            showCompleted = f.showCompleted,
-            pendingDone = mo.pending,
-            exiting = mo.exiting,
-            justCompleted = mo.justDone,
-        )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
+        combine(
+            repo.observeUpcoming(),
+            repo.observeCompleted(),
+            repo.observeLists(),
+            filters,
+            motion,
+        ) { upcoming, completed, lists, f, mo ->
+            UiState(
+                upcoming = upcoming.filter { r ->
+                    f.query.isBlank() ||
+                        r.title.contains(f.query, ignoreCase = true) ||
+                        r.notes.contains(f.query, ignoreCase = true)
+                },
+                completed = completed,
+                lists = lists,
+                query = f.query,
+                showCompleted = f.showCompleted,
+                showDeleted = f.showDeleted,
+                pendingDone = mo.pending,
+                exiting = mo.exiting,
+                justCompleted = mo.justDone,
+            )
+        },
+        // combine tops out at five typed flows; the Deleted list rides on the outside.
+        repo.observeDeleted(),
+    ) { base, deleted -> base.copy(deleted = deleted) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
     init {
         viewModelScope.launch { repo.ensureDefaultList(); repo.healScheduledHost() }
     }
 
     fun setQuery(value: String) = filters.update { it.copy(query = value) }
-    fun toggleCompleted() = filters.update { it.copy(showCompleted = !it.showCompleted) }
+    /** Opening one bottom section collapses the other (they never stack open). */
+    fun toggleCompleted() = filters.update { f ->
+        val open = !f.showCompleted
+        f.copy(showCompleted = open, showDeleted = if (open) false else f.showDeleted)
+    }
+    fun toggleDeleted() = filters.update { f ->
+        val open = !f.showDeleted
+        f.copy(showDeleted = open, showCompleted = if (open) false else f.showCompleted)
+    }
 
     // region completion choreography
 
@@ -268,12 +298,13 @@ class RemindersViewModel(
 
     private companion object {
         const val TAG = "RemindersViewModel"
-        const val COMPLETE_HOLD_MS = 3_000L
+        const val COMPLETE_HOLD_MS = 2_000L
         const val EXIT_MS = 400L
         // Settle time of the slide-in spring (damping 0.75, stiffness 420).
         const val ENTER_SETTLE_MS = 700L
         const val KEY_BAR_STYLE = "bar_style"
         const val KEY_HOME_VIEW = "home_view"
+        const val KEY_INLINE_BAR = "inline_bar"
         const val KEY_LEFT_HANDED = "left_handed"
         const val KEY_SHAPE_IDS = "shape_ids"
     }

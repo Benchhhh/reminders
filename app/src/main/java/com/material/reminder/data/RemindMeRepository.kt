@@ -37,6 +37,7 @@ class RemindMeRepository(
 
     fun observeUpcoming() = reminders.observeUpcoming()
     fun observeCompleted() = reminders.observeCompleted()
+    fun observeDeleted() = reminders.observeDeleted()
     fun observeLists() = lists.observeAll()
     suspend fun upcomingSnapshot(limit: Int) = reminders.upcoming(limit)
 
@@ -231,21 +232,18 @@ class RemindMeRepository(
     }
 
     /**
-     * Auto-delete sweep: removes each completed reminder whose individual countdown
+     * Auto-delete sweep: moves each completed reminder whose individual countdown
      * ([Reminder.completedAt], started when it was checked off) has passed [cutoff]
-     * — the cutoff an [AutoDeleteWindow] computes for "now". Rows never completed, or
-     * un-completed since (timestamp cleared), are exempt; each survivor keeps its own
-     * clock. Returns the number deleted.
+     * — the cutoff an [AutoDeleteWindow] computes for "now" — into the Deleted
+     * section (flagged, kept). Rows never completed, or un-completed since
+     * (timestamp cleared), are exempt; each survivor keeps its own clock. Returns
+     * the number moved. Mirrors are previews of LIVE series and only done rows are
+     * ever swept, so there is nothing to clean up there.
      */
-    suspend fun pruneExpiredCompleted(cutoff: Long): Int = io {
+    suspend fun trashExpiredCompleted(cutoff: Long): Int = io {
         val expired = reminders.expiredCompleted(cutoff)
         if (expired.isEmpty()) return@io 0
-        expired.forEach { r ->
-            disarm(r.id) // completed rows are already disarmed; defensive
-            reminders.delete(r)
-            reminders.deleteMirrorsOf(r.id)
-        }
-        mirrorLock.withLock { pruneScheduled() }
+        reminders.markDeleted(expired.map { it.id }, System.currentTimeMillis())
         refreshWidget()
         expired.size
     }

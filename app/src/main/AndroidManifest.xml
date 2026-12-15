@@ -15,9 +15,15 @@
 
     <!-- Predictive back gestures: Navigation Compose animates every screen
          push/pop in step with the swipe gesture only when this is on. -->
+    <!-- Arm MTE tagging of this app's native (Scudo) heap: async = production
+         mode, low overhead, catches use-after-free / buffer overflow with a
+         SIGSEGV tombstone. Ignored on non-MTE devices (pre-Pixel 8, emulators).
+         Debug builds override this to "sync" in src/debug/AndroidManifest.xml
+         for precise fault addresses during testing. -->
     <application
         android:name=".RemindMeApplication"
         android:allowBackup="true"
+        android:memtagMode="async"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"

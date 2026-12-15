@@ -58,14 +58,21 @@ class AutoDeleteSweepTest {
         val recent = probeRow(app, done = true, completedAt = now - 1 * day)
         val notDone = probeRow(app, done = false, completedAt = now - 9 * day)
         try {
-            val deleted = app.repository.pruneExpiredCompleted(cutoff)
+            val deleted = app.repository.trashExpiredCompleted(cutoff)
             assertTrue("sweep should delete at least the stale probe row", deleted >= 1)
-            assertNull("8-day-old completed row must be gone", dao.byId(old.id))
-            assertNull("row completed exactly AT the cutoff is inside the window and goes", dao.byId(boundary.id))
+            // "Deleted" is a LIST, not destruction: swept rows are flagged, not erased.
+            val sweptOld = dao.byId(old.id)
+            assertNotNull("8-day-old completed row must still exist", sweptOld)
+            assertTrue("8-day-old completed row must be flagged deleted", sweptOld!!.deleted)
+            val sweptBoundary = dao.byId(boundary.id)
+            assertNotNull("row completed exactly AT the cutoff is inside the window and goes", sweptBoundary)
+            assertTrue("boundary row must be flagged deleted", sweptBoundary!!.deleted)
             assertNotNull("1-day-old completed row must survive", dao.byId(recent.id))
             assertNotNull("un-completed row must be exempt", dao.byId(notDone.id))
         } finally {
-            listOfNotNull(dao.byId(recent.id), dao.byId(notDone.id)).forEach { dao.delete(it) }
+            // Hard-remove every probe row, swept (soft-deleted) ones included, so the
+            // user's real Deleted list never sees test leftovers.
+            listOf(old, boundary, recent, notDone).forEach { dao.delete(it) }
             cleanupProbeList(app)
         }
     }
@@ -92,7 +99,7 @@ class AutoDeleteSweepTest {
             assertTrue("fresh countdown starts now", again.completedAt!! > now - 60_000L)
 
             val deleted = app.repository
-                .pruneExpiredCompleted(AutoDeleteWindow.SEVEN_DAYS.cutoffMs(System.currentTimeMillis()))
+                .trashExpiredCompleted(AutoDeleteWindow.SEVEN_DAYS.cutoffMs(System.currentTimeMillis()))
             // Only assert THIS row's survival — the global delete count depends on
             // other completed rows on the device and would make the test flaky.
             assertTrue("restarted window must protect the probe row (device swept: $deleted)", dao.byId(probe.id) != null)

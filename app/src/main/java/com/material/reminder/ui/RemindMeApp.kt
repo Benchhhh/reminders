@@ -94,6 +94,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
     val state by vm.state.collectAsStateWithLifecycle()
     val barStyle by vm.barStyle.collectAsStateWithLifecycle()
     val homeView by vm.homeView.collectAsStateWithLifecycle()
+    val inlineBar by vm.inlineBar.collectAsStateWithLifecycle()
     val accessibility by vm.accessibility.collectAsStateWithLifecycle()
     val autoDelete by vm.autoDelete.collectAsStateWithLifecycle()
 
@@ -286,6 +287,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
             onDelete = vm::delete,
             onQuery = vm::setQuery,
             onToggleCompleted = vm::toggleCompleted,
+            onToggleDeleted = vm::toggleDeleted,
             onListRename = vm::editList,
             onListDuplicate = vm::duplicateList,
             onListPin = vm::togglePin,
@@ -296,6 +298,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
             },
             barStyle = barStyle,
             homeView = homeView,
+            inlineBar = inlineBar,
             // Adaptive may only re-pick in front of the user when Home is the
             // visible surface; a group page or Settings covers it (the page layer
             // slides over the permanent Home layer, so Home asks its caller).
@@ -359,6 +362,8 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
                                 list = list,
                                 state = state,
                                 highlightReminderId = highlightId,
+                                leftHanded = accessibility.leftHanded,
+                                inlineBar = inlineBar,
                                 onBack = { setDest(Dest.Home) },
                                 onAdd = { openEditor(null, page.listId) },
                                 onEdit = { openEditFor(it) },
@@ -366,6 +371,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
                                 onUncheck = vm::uncheck,
                                 onDelete = vm::delete,
                                 onToggleCompleted = vm::toggleCompleted,
+                                onToggleDeleted = vm::toggleDeleted,
                             )
                         }
                     }
@@ -377,6 +383,8 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
                             onBarStyle = vm::setBarStyle,
                             homeView = homeView,
                             onHomeView = vm::setHomeView,
+                            inlineBar = inlineBar,
+                            onInlineBar = vm::setInlineBar,
                             accessibility = accessibility,
                             onLeftHanded = vm::setLeftHanded,
                             onShapeIds = vm::setShapeIds,

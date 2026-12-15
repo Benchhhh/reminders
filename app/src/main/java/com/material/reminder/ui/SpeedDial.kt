@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,10 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -59,13 +57,27 @@ fun SpeedDialFab(
     onNewReminder: () -> Unit,
     onSettings: () -> Unit,
     leftHanded: Boolean = false,
+    /** Hoisted: inline mode's + segment toggles this same dial from inside the bar. */
+    expanded: Boolean = false,
+    onExpandedChange: (Boolean) -> Unit = {},
+    /** False in inline mode: keeps the 96 dp button SLOT (menu geometry unchanged)
+     *  but paints nothing — the bar's + segment is the visible control. */
+    buttonVisible: Boolean = true,
 ) {
-    var open by rememberSaveable { mutableStateOf(false) }
+    val open = expanded
     FloatingActionButtonMenu(
         expanded = open,
         horizontalAlignment = if (leftHanded) Alignment.Start else Alignment.End,
         modifier = Modifier.offset(x = if (leftHanded) (-16).dp else 16.dp, y = 16.dp),
         button = {
+            if (!buttonVisible) {
+                // Empty, click-through slot: the menu stacks buttonHeight + 16 dp above
+                // the slot bottom, so the HEIGHT doubles as the menu-gap dial. The +
+                // segment's line is 52 dp (→17 dp visible air); 46 dp pulls the items
+                // a further third of that gap down, snug above the bar. Width stays
+                // 96 dp: the end-alignment calibration rides on it.
+                Spacer(Modifier.size(width = 96.dp, height = 46.dp))
+            } else {
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()
             val morph by animateFloatAsState(
@@ -79,7 +91,7 @@ fun SpeedDialFab(
                 label = "fab-press-scale",
             )
             LargeFloatingActionButton(
-                onClick = { open = !open },
+                onClick = { onExpandedChange(!open) },
                 modifier = Modifier.graphicsLayer {
                     scaleX = pressScale
                     scaleY = pressScale
@@ -100,18 +112,19 @@ fun SpeedDialFab(
                     modifier = Modifier.graphicsLayer { rotationZ = rotation },
                 )
             }
+            }
         },
     ) {
         FabEdgeItem("Settings", Icons.Rounded.Settings, leftHanded) {
-            open = false
+            onExpandedChange(false)
             onSettings()
         }
         FabEdgeItem("New list", Icons.AutoMirrored.Rounded.List, leftHanded) {
-            open = false
+            onExpandedChange(false)
             onNewGroup()
         }
         FabEdgeItem("New reminder", Icons.Rounded.DateRange, leftHanded) {
-            open = false
+            onExpandedChange(false)
             onNewReminder()
         }
     }

@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,7 +19,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
@@ -24,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +52,8 @@ fun SettingsScreen(
     onBarStyle: (BarStyle) -> Unit,
     homeView: HomeView,
     onHomeView: (HomeView) -> Unit,
+    inlineBar: Boolean,
+    onInlineBar: (Boolean) -> Unit,
     accessibility: AccessibilityPrefs,
     onLeftHanded: (Boolean) -> Unit,
     onShapeIds: (Boolean) -> Unit,
@@ -87,40 +92,55 @@ fun SettingsScreen(
                     title = "Home screen",
                     support = "Select what shows at the top of the home screen",
                     value = homeView.label,
+                    position = 0,
+                    sectionSize = 2,
                     onClick = { homeDialog = true },
                 )
                 SettingsRow(
                     title = "Auto-delete completed reminders",
-                    support = "Removes checked-off reminders after the chosen period",
+                    support = "Moves checked-off reminders to the Deleted list after the chosen period",
                     value = autoDelete.label,
+                    position = 1,
+                    sectionSize = 2,
                     onClick = { autoDeleteDialog = true },
                 )
             }
-            SectionDivider()
             SettingsGroup("Appearance") {
                 SettingsRow(
                     title = "Change the Reminder Bar",
                     support = "Choose how the Reminder Bar should look",
                     value = barStyle.label,
+                    position = 0,
+                    sectionSize = 2,
                     onClick = { barDialog = true },
                 )
+                SettingsSwitchRow(
+                    title = "Inline search and add",
+                    support = "Merges the search bar and the + button into one bottom group",
+                    checked = inlineBar,
+                    position = 1,
+                    sectionSize = 2,
+                    onChecked = onInlineBar,
+                )
             }
-            SectionDivider()
             SettingsGroup("Accessibility") {
                 SettingsSwitchRow(
                     title = "Left handed mode",
                     support = "Swaps the + button to the left",
                     checked = accessibility.leftHanded,
+                    position = 0,
+                    sectionSize = 2,
                     onChecked = onLeftHanded,
                 )
                 SettingsSwitchRow(
                     title = "Shape list identifiers",
                     support = "Replaces colors with shapes to identify lists",
                     checked = accessibility.shapeIds,
+                    position = 1,
+                    sectionSize = 2,
                     onChecked = onShapeIds,
                 )
             }
-            SectionDivider()
             Text(
                 "Made with ❤️ and Qwen by Bench",
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 16.dp),
@@ -171,36 +191,40 @@ fun SettingsScreen(
     }
 }
 
-/** Hairline between settings sections (M3 outlineVariant keeps it subtle). */
-@Composable
-private fun SectionDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(vertical = 10.dp),
-        color = MaterialTheme.colorScheme.outlineVariant,
-    )
-}
-
 /** A named settings section: header + rows. Not-yet-used groups are headers only. */
 @Composable
 private fun SettingsGroup(title: String, content: (@Composable ColumnScope.() -> Unit)? = null) {
     SectionHeader(title)
     if (content != null) {
-        Column(Modifier.fillMaxWidth(), content = content)
+        // Segmented gap so stacked rows join into one continuous card, like the
+        // home sections and ChoiceListDialog below.
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+            content = content,
+        )
     }
 }
 
-/** Title + supporting text with the current value trailing; whole row tappable. */
+/**
+ * Title + supporting text with the current value trailing; whole row tappable.
+ * Hand-assembled segmented card (Surface + centered Row) rather than the
+ * [SegmentedListItem] trailing slot: ListItem anchors trailing content to the
+ * ROW TOP, which parked the value label beside the title line (c1.png crop on
+ * device). A CenterVertically Row parks it on the card's y-midline as the user
+ * asked. Same fills, corner shapes, elevation, and 16dp content padding as the
+ * list-item rows via ListItemDefaults helpers.
+ */
 @Composable
-private fun SettingsRow(title: String, support: String, value: String, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+private fun SettingsRow(
+    title: String,
+    support: String,
+    value: String,
+    position: Int,
+    sectionSize: Int,
+    onClick: () -> Unit,
+) {
+    SettingsCard(position = position, sectionSize = sectionSize, onClick = onClick) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -209,6 +233,7 @@ private fun SettingsRow(title: String, support: String, value: String, onClick: 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Spacer(Modifier.width(16.dp))
         Text(
             value,
             style = MaterialTheme.typography.labelLarge,
@@ -220,18 +245,20 @@ private fun SettingsRow(title: String, support: String, value: String, onClick: 
 /**
  * Title + supporting text with a Material 3 switch trailing (https://developer.android.com/develop/ui/compose/components/switch);
  * the whole row is tappable, the switch itself reflects and toggles the state.
+ * Same hand-assembled card as [SettingsRow] — the ListItem `checked` overload
+ * compiles but renders no switch on this M3 version, and the centered Row also
+ * parks the switch on the card's y-midline.
  */
 @Composable
-private fun SettingsSwitchRow(title: String, support: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable { onChecked(!checked) }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+private fun SettingsSwitchRow(
+    title: String,
+    support: String,
+    checked: Boolean,
+    position: Int,
+    sectionSize: Int,
+    onChecked: (Boolean) -> Unit,
+) {
+    SettingsCard(position = position, sectionSize = sectionSize, onClick = { onChecked(!checked) }) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(
@@ -240,7 +267,34 @@ private fun SettingsSwitchRow(title: String, support: String, checked: Boolean, 
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+        Spacer(Modifier.width(16.dp))
         Switch(checked = checked, onCheckedChange = onChecked)
+    }
+}
+
+/** Segmented card shared by the settings rows: per-position corner shapes and
+ *  fills identical to home's list items, whole card clickable. */
+@Composable
+private fun SettingsCard(
+    position: Int,
+    sectionSize: Int,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = ListItemDefaults.segmentedShapes(position, sectionSize).shape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shadowElevation = ListItemDefaults.elevation().elevation,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(ListItemDefaults.ContentPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
     }
 }
 
