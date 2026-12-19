@@ -194,4 +194,28 @@ class NextTriggerTest {
         val next = NextTrigger.compute(r, at(2026, 11, 6, 20, 0))!!
         assertNull(NextTrigger.compute(r, Instant.ofEpochMilli(next).atZone(zone)))
     }
+
+    @Test
+    fun yearlyFiresOnItsMonthDayAnniversary() {
+        // anchor 1218 = Dec 18 (month*100 + day).
+        val r = reminder(LocalDateTime.of(2026, 1, 1, 8, 0), RepeatPreset.YEARLY, anchor = 1218)
+        assertEquals(instant(2026, 12, 18, 8, 0), NextTrigger.compute(r, at(2026, 11, 6, 20, 0)))
+        // Past this year's anniversary it rolls to next year's.
+        assertEquals(instant(2027, 12, 18, 8, 0), NextTrigger.compute(r, at(2026, 12, 20, 0, 0)))
+    }
+
+    @Test
+    fun yearlyFeb29ClampsToFeb28InCommonYears() {
+        // anchor 229 = Feb 29: the 28th in common years, the 29th when one exists.
+        val r = reminder(LocalDateTime.of(2024, 3, 1, 6, 0), RepeatPreset.YEARLY, anchor = 229)
+        assertEquals(instant(2027, 2, 28, 6, 0), NextTrigger.compute(r, at(2026, 11, 6, 20, 0)))
+        assertEquals(instant(2028, 2, 29, 6, 0), NextTrigger.compute(r, at(2027, 3, 1, 0, 0)))
+    }
+
+    @Test
+    fun yearlyBrokenAnchorNeverFires() {
+        // 1300 would be month 13 — rejected rather than scanning forever.
+        val r = reminder(LocalDateTime.of(2026, 1, 1, 9, 0), RepeatPreset.YEARLY, anchor = 1300)
+        assertNull(NextTrigger.compute(r, at(2026, 11, 6, 20, 0)))
+    }
 }

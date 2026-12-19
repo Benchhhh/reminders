@@ -1,5 +1,10 @@
 package com.material.reminder.ui.edit
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +25,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,14 +46,17 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
 import com.material.reminder.data.RemindMeRepository
@@ -60,11 +69,13 @@ import com.material.reminder.ui.ListDot
 import com.material.reminder.ui.NewListDialog
 import com.material.reminder.ui.dayShort
 import com.material.reminder.ui.label
+import kotlinx.coroutines.delay
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.Month
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
@@ -98,6 +109,23 @@ fun ReminderEditor(
     var title by rememberSaveable { mutableStateOf(original?.title ?: "") }
     var notes by rememberSaveable { mutableStateOf(original?.notes ?: "") }
     var urgent by rememberSaveable { mutableStateOf(original?.urgent ?: false) }
+    // "Event": saving with this on mirrors the reminder into the device calendar —
+    // event title = reminder title, event description = reminder notes. Flipping it
+    // on asks for calendar access right away; a denial keeps the switch off. A row
+    // that already carries an event starts switched on.
+    var asEvent by rememberSaveable { mutableStateOf((original?.calendarEventId ?: 0L) > 0L) }
+    val appContext = LocalContext.current
+    val calendarAccess = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { grants -> asEvent = grants[Manifest.permission.WRITE_CALENDAR] == true }
+    // First-time explainer popups: shown once per option EVER when the switch is
+    // turned on (persisted flag). OK stays greyed out for 3 s so the text gets
+    // read; Cancel (or dismiss) leaves the switch off.
+    val dialogPrefs = remember {
+        appContext.getSharedPreferences("editor_dialogs", Context.MODE_PRIVATE)
+    }
+    var showUrgentInfo by rememberSaveable { mutableStateOf(false) }
+    var showEventInfo by rememberSaveable { mutableStateOf(false) }
     var listId by rememberSaveable {
         mutableStateOf(original?.listId ?: presetListId ?: pickableLists.firstOrNull()?.id ?: 0L)
     }
@@ -137,6 +165,19 @@ fun ReminderEditor(
     val date = epochDay?.let { LocalDate.ofEpochDay(it) } ?: LocalDate.now()
     val time = minuteOfDay?.let { LocalTime.of(it / 60, it % 60) } ?: LocalTime.of(9, 0)
     val hasSchedule = epochDay != null || minuteOfDay != null
+
+    // Switching "Event" on needs calendar access NOW (so the switch can honestly
+    // show ON); switching off just records intent — the event is removed on save.
+    fun toggleEvent(on: Boolean) {
+        if (!on) {
+            asEvent = false
+            return
+        }
+        val granted = listOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+            .all { ContextCompat.checkSelfPermission(appContext, it) == PackageManager.PERMISSION_GRANTED }
+        if (granted) asEvent = true
+        else calendarAccess.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+    }
 
     // A date that doesn't sit on the schedule is never an error: the repeat engine
     // rolls the series forward to its next real occurrence (picking a Wednesday on a
@@ -179,6 +220,7 @@ fun ReminderEditor(
         when (mode) {
             RepeatPreset.WEEKLY -> anchor = date.dayOfWeek.value
             RepeatPreset.MONTHLY -> anchor = date.dayOfMonth
+            RepeatPreset.YEARLY -> anchor = date.monthValue * 100 + date.dayOfMonth
             else -> Unit
         }
     }
@@ -188,6 +230,7 @@ fun ReminderEditor(
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var showTimePicker by rememberSaveable { mutableStateOf(false) }
     var showEndPicker by rememberSaveable { mutableStateOf(false) }
+    var showYearPicker by rememberSaveable { mutableStateOf(false) }
     var repeatMenuOpen by rememberSaveable { mutableStateOf(false) }
     var listMenuOpen by rememberSaveable { mutableStateOf(false) }
     var newListOpen by rememberSaveable { mutableStateOf(false) }
@@ -254,6 +297,8 @@ fun ReminderEditor(
                                     .toInstant().toEpochMilli()
                             },
                             urgent = urgent,
+                            // -1 = "create the calendar event on save"; id > 0 = keep/refresh it.
+                            calendarEventId = if (asEvent) original?.calendarEventId ?: -1L else null,
                         )
                     )
                 },
@@ -274,26 +319,48 @@ fun ReminderEditor(
             label = { Text("Notes (optional)") },
             modifier = Modifier.fillMaxWidth(),
         )
-        // Urgent: alarm-style firing + persistent live notification after dismiss
-        // (see Notifier). The switch works for one-shots and repeats alike; a
-        // repeating reminder fires urgent with EVERY occurrence.
+        // Urgent and Event sit side by side; the Urgent explainer line was dropped so
+        // both switches fit on one row. Urgent: alarm-style firing + persistent live
+        // notification after dismiss (see Notifier) — works for one-shots and repeats
+        // alike. Event: mirrors the reminder into the device calendar (event title =
+        // reminder title, description = reminder notes); it needs a schedule to anchor
+        // on, so it stays disabled while date, time and repeat are all unset.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Urgent Reminder", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Fires as an alarm; dismissing it keeps a live notification until you complete the reminder",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                modifier = Modifier.weight(1.3f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Urgent", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                Switch(
+                    checked = urgent,
+                    onCheckedChange = { on ->
+                        if (on && !dialogPrefs.getBoolean(KEY_URGENT_SEEN, false)) showUrgentInfo = true
+                        else urgent = on
+                    },
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Switch(checked = urgent, onCheckedChange = { urgent = it })
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Event", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                Switch(
+                    checked = asEvent,
+                    onCheckedChange = { on ->
+                        if (on && !dialogPrefs.getBoolean(KEY_EVENT_SEEN, false)) showEventInfo = true
+                        else toggleEvent(on)
+                    },
+                    enabled = hasSchedule || repeat != RepeatPreset.NONE,
+                )
+            }
         }
 
         FullWidthPill(
@@ -394,6 +461,16 @@ fun ReminderEditor(
                 Text("day $anchor", modifier = Modifier.padding(start = 12.dp))
             }
         }
+        if (repeat == RepeatPreset.YEARLY && epochDay == null) {
+            // The anniversary: month+day picked on its own, without committing to a
+            // start date. With a date picked the date IS the anchor, like Weekly/Monthly.
+            FullWidthPill(
+                "Repeats on",
+                Month.of((anchor / 100).coerceIn(1, 12))
+                    .getDisplayName(TextStyle.SHORT, Locale.getDefault()) +
+                    " ${(anchor % 100).coerceIn(1, 31)}",
+            ) { showYearPicker = true }
+        }
         if (repeat != RepeatPreset.NONE) {
             FullWidthPill(
                 "Ends",
@@ -463,10 +540,34 @@ fun ReminderEditor(
                             // the anchor: weekly = that weekday, monthly = that day-of-month.
                             if (repeat == RepeatPreset.WEEKLY) anchor = picked.dayOfWeek.value
                             if (repeat == RepeatPreset.MONTHLY) anchor = picked.dayOfMonth
+                            if (repeat == RepeatPreset.YEARLY) anchor = picked.monthValue * 100 + picked.dayOfMonth
                         }
                         showDatePicker = false
                     }) { Text("OK") }
                 }
+            },
+        ) { DatePicker(state = state) }
+    }
+
+    if (showYearPicker) {
+        // Anniversary picker: only month+day are kept from the selection; the year
+        // shown is just the calendar grid the user browses.
+        val thisYear = LocalDate.now().year
+        val aMonth = (anchor / 100).coerceIn(1, 12)
+        val aDay = (anchor % 100).coerceIn(1, LocalDate.of(thisYear, aMonth, 1).lengthOfMonth())
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = LocalDate.of(thisYear, aMonth, aDay).toEpochDay() * 86_400_000L,
+        )
+        DatePickerDialog(
+            onDismissRequest = { showYearPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let {
+                        val picked = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate()
+                        anchor = picked.monthValue * 100 + picked.dayOfMonth
+                    }
+                    showYearPicker = false
+                }) { Text("OK") }
             },
         ) { DatePicker(state = state) }
     }
@@ -532,6 +633,66 @@ fun ReminderEditor(
             },
         )
     }
+
+    if (showUrgentInfo) {
+        OneTimeInfoDialog(
+            title = "Urgent",
+            body = "This option sets an alarm for the set date and time, if you dismiss " +
+                "the timer a persistent notification will be displayed in the notification " +
+                "bar until the reminder is marked as completed. This will not be shown again.",
+            onConfirm = {
+                showUrgentInfo = false
+                dialogPrefs.edit().putBoolean(KEY_URGENT_SEEN, true).apply()
+                urgent = true
+            },
+            onDismiss = { showUrgentInfo = false },
+        )
+    }
+    if (showEventInfo) {
+        OneTimeInfoDialog(
+            title = "Event",
+            body = "This option uses CalDav to set up an event for the set date and time, " +
+                "make sure to enable CalDav sync, or allow local calendars on your calendar " +
+                "app for full functionality. This will not be shown again.",
+            onConfirm = {
+                showEventInfo = false
+                dialogPrefs.edit().putBoolean(KEY_EVENT_SEEN, true).apply()
+                toggleEvent(true)
+            },
+            onDismiss = { showEventInfo = false },
+        )
+    }
+}
+
+private const val KEY_URGENT_SEEN = "dlg_urgent_seen"
+private const val KEY_EVENT_SEEN = "dlg_event_seen"
+
+/** Explainer popup: OK is greyed out for 3 s (read-before-acknowledge); Cancel opts out. */
+@Composable
+private fun OneTimeInfoDialog(
+    title: String,
+    body: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var okEnabled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(3_000)
+        okEnabled = true
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        // bodyMedium (the AlertDialog default) reads small for a full paragraph;
+        // one step up keeps the popup's proportions.
+        text = { Text(body, style = MaterialTheme.typography.bodyLarge) },
+        confirmButton = {
+            TextButton(onClick = onConfirm, enabled = okEnabled) { Text("OK") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 /** One full-width expressive pill: caption left, current value, caret right. */

@@ -1,6 +1,7 @@
 package com.material.reminder
 
 import android.app.Application
+import com.material.reminder.data.CalendarEvents
 import com.material.reminder.data.RemindMeDatabase
 import com.material.reminder.data.RemindMeRepository
 import com.material.reminder.notifications.Notifier
@@ -21,6 +22,9 @@ class RemindMeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         Notifier.ensureChannel(this)
+        // Calendar account rename ("RemindMe" → "Reminders"): provider-bound and
+        // idempotent, so it runs off the main thread on every process start.
+        Thread { CalendarEvents(this).migrateAccount() }.start()
         // Auto-delete completed reminders: periodic backstop + immediate pass so
         // rows already past their window vanish as soon as the app process starts.
         AutoDeleteWorker.ensureScheduled(this)

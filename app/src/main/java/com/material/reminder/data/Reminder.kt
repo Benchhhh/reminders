@@ -5,7 +5,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** Repeat presets supported by v1. Deliberately small — full RRULE support is out of scope. */
-enum class RepeatPreset { NONE, DAILY, WEEKDAYS, WEEKENDS, WEEKLY, MONTHLY, CUSTOM }
+enum class RepeatPreset { NONE, DAILY, WEEKDAYS, WEEKENDS, WEEKLY, MONTHLY, YEARLY, CUSTOM }
 
 @Entity(
     tableName = "reminders",
@@ -64,10 +64,13 @@ data class Reminder(
      *  notification that lasts until the reminder is completed (see Notifier.startLive).
      *  Every occurrence of a repeating series fires with the same behavior. */
     val urgent: Boolean = false,
-    /** The auto-delete sweep moved this completed row out of the Completed section
-     *  into the Deleted one (kept, not removed). False for every other row. */
-    val deleted: Boolean = false,
-    /** Epoch-milli when the sweep moved it to the Deleted section; orders that
-     *  section (the DAO falls back to [completedAt] when it is null). */
+    /** Row id of this reminder's mirror in the system calendar (CalendarContract via
+     *  [CalendarEvents]). NULL = no calendar event. The editor uses this column as a
+     *  request channel (-1 = "create one on save"); the row itself only ever stores
+     *  NULL or a real event id. */
+    val calendarEventId: Long? = null,
+    /** Soft-delete tombstone: when set the row sits in the Deleted section instead of
+     *  its list, keeping its done flag — restoring puts it back exactly where it was.
+     *  NULL for live rows. (v13 revival of the v10-era Deleted section.) */
     val deletedAt: Long? = null,
 )

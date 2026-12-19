@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Reminder::class, ReminderList::class], version = 10, exportSchema = true)
+@Database(entities = [Reminder::class, ReminderList::class], version = 13, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class RemindMeDatabase : RoomDatabase() {
 
@@ -125,6 +125,64 @@ abstract class RemindMeDatabase : RoomDatabase() {
             }
         }
 
+        /** Internal (not private): Migration10To11Test runs the exact object the
+         *  production builder installs, so the test can never drift from it.
+         *  v11: the Deleted section is gone. Rows it had flagged are hard-deleted now —
+         *  mirrors of them included, as the pre-v10 sweep used to do — and the columns
+         *  are dropped by TABLE REBUILD: ALTER TABLE DROP COLUMN needs SQLite 3.35,
+         *  which minSdk 26 devices lack. No foreign keys exist on reminders, so the
+         *  copy-drop-rename is safe inside the migration transaction. */
+        internal val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "DELETE FROM reminders WHERE mirrorOf IS NOT NULL AND mirrorOf IN " +
+                        "(SELECT id FROM reminders WHERE deleted = 1)",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `reminders_new` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`title` TEXT NOT NULL, `notes` TEXT NOT NULL, `listId` INTEGER NOT NULL, " +
+                        "`localTime` INTEGER NOT NULL, `zoneId` TEXT NOT NULL, `repeat` TEXT NOT NULL, " +
+                        "`repeatAnchor` INTEGER NOT NULL, `nextTriggerAt` INTEGER, `snoozedUntil` INTEGER, " +
+                        "`done` INTEGER NOT NULL, `mirrorOf` INTEGER, `spawnedFrom` INTEGER, `groupId` INTEGER, " +
+                        "`endsAt` INTEGER, `completedAt` INTEGER, `urgent` INTEGER NOT NULL)",
+                )
+                db.execSQL(
+                    "INSERT INTO `reminders_new` (`id`, `title`, `notes`, `listId`, `localTime`, `zoneId`, " +
+                        "`repeat`, `repeatAnchor`, `nextTriggerAt`, `snoozedUntil`, `done`, `mirrorOf`, " +
+                        "`spawnedFrom`, `groupId`, `endsAt`, `completedAt`, `urgent`) " +
+                        "SELECT `id`, `title`, `notes`, `listId`, `localTime`, `zoneId`, `repeat`, " +
+                        "`repeatAnchor`, `nextTriggerAt`, `snoozedUntil`, `done`, `mirrorOf`, `spawnedFrom`, " +
+                        "`groupId`, `endsAt`, `completedAt`, `urgent` FROM `reminders` WHERE `deleted` = 0",
+                )
+                db.execSQL("DROP TABLE `reminders`")
+                db.execSQL("ALTER TABLE `reminders_new` RENAME TO `reminders`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_done_nextTriggerAt` ON `reminders` (`done`, `nextTriggerAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_listId` ON `reminders` (`listId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_groupId` ON `reminders` (`groupId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_mirrorOf` ON `reminders` (`mirrorOf`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reminders_spawnedFrom` ON `reminders` (`spawnedFrom`)")
+            }
+        }
+
+        /** v12: the "Event" switch. Reminders gain a link to the calendar event they
+         *  are mirrored to; every existing row starts without one. Internal so
+         *  Migration11To12Test runs the exact object the production builder installs. */
+        internal val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN calendarEventId INTEGER DEFAULT NULL")
+            }
+        }
+
+        /** v13: the Deleted section returns, as a pure tombstone timestamp — the row
+         *  keeps its done flag and list, so restoring puts it back exactly where it
+         *  was. Existing rows are live (NULL). Internal so a test runs the exact
+         *  object the production builder installs. */
+        internal val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN deletedAt INTEGER DEFAULT NULL")
+            }
+        }
+
         @Volatile
         private var instance: RemindMeDatabase? = null
 
@@ -139,7 +197,8 @@ abstract class RemindMeDatabase : RoomDatabase() {
                 )
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-                        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10,
+                        MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
+                        MIGRATION_11_12, MIGRATION_12_13,
                     )
                     .build()
                     .also { instance = it }

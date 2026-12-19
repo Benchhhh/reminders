@@ -30,11 +30,12 @@ class RemindersViewModel(
     data class UiState(
         val upcoming: List<Reminder> = emptyList(),
         val completed: List<Reminder> = emptyList(),
+        /** Recently deleted first (bounded feed — see RemindMeRepository.observeDeleted). */
         val deleted: List<Reminder> = emptyList(),
         val lists: List<ReminderList> = emptyList(),
         val query: String = "",
         val showCompleted: Boolean = false,
-        /** Deleted-section toggle; mutually exclusive with [showCompleted]. */
+        /** Completed and Deleted share one button group; at most one is open. */
         val showDeleted: Boolean = false,
         /** Ticked but not yet written — show checked, keep in place. */
         val pendingDone: Set<Long> = emptySet(),
@@ -42,6 +43,18 @@ class RemindersViewModel(
         val exiting: Set<Long> = emptySet(),
         /** Grew in this session — replay the grow-in if the section recomposes. */
         val justCompleted: Set<Long> = emptySet(),
+        /**
+         * Ids that already flew out during the current Completed open. The Completed
+         * cascade plays once per open, so a remount (page nav, app background,
+         * re-scroll) renders the rows settled instead of replaying the slide.
+         */
+        val completedCascade: MutableSet<Long> = mutableSetOf(),
+        /** When the Completed section last opened; null = never. Rows composed after
+         *  the cascade has passed don't replay it — they render settled where they are. */
+        val completedOpenedAtMs: Long? = null,
+        /** Same one-shot cascade machinery for the Deleted section. */
+        val deletedCascade: MutableSet<Long> = mutableSetOf(),
+        val deletedOpenedAtMs: Long? = null,
     )
 
     private data class Motion(
@@ -58,6 +71,10 @@ class RemindersViewModel(
 
     private val filters = MutableStateFlow(Filters())
     private val motion = MutableStateFlow(Motion())
+    private val completedCascade = mutableSetOf<Long>()
+    @Volatile private var completedOpenedAtMs: Long? = null
+    private val deletedCascade = mutableSetOf<Long>()
+    @Volatile private var deletedOpenedAtMs: Long? = null
     private val motionJobs = mutableMapOf<Long, Job>()
 
     // — user settings (persisted) -------------------------------------------
@@ -131,7 +148,7 @@ class RemindersViewModel(
             // Sweep right away so rows already past the new window vanish without
             // waiting for the periodic worker.
             viewModelScope.launch {
-                repo.trashExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
+                repo.pruneExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
             }
         }
     }
@@ -142,47 +159,57 @@ class RemindersViewModel(
      * the only filters left here are search + the completed toggle.
      */
     val state: StateFlow<UiState> = combine(
-        combine(
-            repo.observeUpcoming(),
-            repo.observeCompleted(),
-            repo.observeLists(),
-            filters,
-            motion,
-        ) { upcoming, completed, lists, f, mo ->
-            UiState(
-                upcoming = upcoming.filter { r ->
-                    f.query.isBlank() ||
-                        r.title.contains(f.query, ignoreCase = true) ||
-                        r.notes.contains(f.query, ignoreCase = true)
-                },
-                completed = completed,
-                lists = lists,
-                query = f.query,
-                showCompleted = f.showCompleted,
-                showDeleted = f.showDeleted,
-                pendingDone = mo.pending,
-                exiting = mo.exiting,
-                justCompleted = mo.justDone,
-            )
-        },
-        // combine tops out at five typed flows; the Deleted list rides on the outside.
-        repo.observeDeleted(),
-    ) { base, deleted -> base.copy(deleted = deleted) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
+        repo.observeUpcoming(),
+        // combine caps at five sources: fold the two section feeds into a pair.
+        combine(repo.observeCompleted(), repo.observeDeleted()) { done, gone -> done to gone },
+        repo.observeLists(),
+        filters,
+        motion,
+    ) { upcoming, sections, lists, f, mo ->
+        UiState(
+            upcoming = upcoming.filter { r ->
+                f.query.isBlank() ||
+                    r.title.contains(f.query, ignoreCase = true) ||
+                    r.notes.contains(f.query, ignoreCase = true)
+            },
+            completed = sections.first,
+            deleted = sections.second,
+            lists = lists,
+            query = f.query,
+            showCompleted = f.showCompleted,
+            showDeleted = f.showDeleted,
+            pendingDone = mo.pending,
+            exiting = mo.exiting,
+            justCompleted = mo.justDone,
+            completedCascade = this@RemindersViewModel.completedCascade,
+            completedOpenedAtMs = this@RemindersViewModel.completedOpenedAtMs,
+            deletedCascade = this@RemindersViewModel.deletedCascade,
+            deletedOpenedAtMs = this@RemindersViewModel.deletedOpenedAtMs,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
     init {
         viewModelScope.launch { repo.ensureDefaultList(); repo.healScheduledHost() }
     }
 
     fun setQuery(value: String) = filters.update { it.copy(query = value) }
-    /** Opening one bottom section collapses the other (they never stack open). */
     fun toggleCompleted() = filters.update { f ->
-        val open = !f.showCompleted
-        f.copy(showCompleted = open, showDeleted = if (open) false else f.showDeleted)
+        // Opening restarts the one-shot cascade; the timestamp lets rows that
+        // first compose afterwards (scrolled into view) settle instead of replay.
+        if (!f.showCompleted) {
+            completedCascade.clear()
+            completedOpenedAtMs = System.currentTimeMillis()
+        }
+        // One button group, one open section (requirement): opening Completed
+        // closes Deleted outright — its rows just vanish from the list.
+        f.copy(showCompleted = !f.showCompleted, showDeleted = false)
     }
     fun toggleDeleted() = filters.update { f ->
-        val open = !f.showDeleted
-        f.copy(showDeleted = open, showCompleted = if (open) false else f.showCompleted)
+        if (!f.showDeleted) {
+            deletedCascade.clear()
+            deletedOpenedAtMs = System.currentTimeMillis()
+        }
+        f.copy(showDeleted = !f.showDeleted, showCompleted = false)
     }
 
     // region completion choreography
@@ -280,7 +307,32 @@ class RemindersViewModel(
         }
 
     fun save(reminder: Reminder) = guard("save") { repo.save(reminder) }
-    fun delete(id: Long) = guard("delete") { repo.delete(id) }
+    /** Every user-facing delete is soft: the row lands in Deleted, restorable. */
+    fun delete(id: Long) = guard("delete") { repo.softDelete(id) }
+
+    /** Restore from the Deleted section — same exit→land choreography as uncheck:
+     *  the row slides out of Deleted and flies into whichever section it returns to
+     *  (Completed if it was checked off, otherwise its list, where it originally was). */
+    fun undelete(id: Long) {
+        if (motionJobs.containsKey(id)) return
+        motionJobs[id] = viewModelScope.launch {
+            try {
+                motion.update { m -> m.copy(exiting = m.exiting + id, justDone = m.justDone - id) }
+                delay(EXIT_MS)
+                repo.undelete(id)
+                motion.update { m -> m.copy(exiting = m.exiting - id, justDone = m.justDone + id) }
+                delay(ENTER_SETTLE_MS)
+                motion.update { m -> m.copy(justDone = m.justDone - id) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "undelete($id) failed", t)
+                motion.update { m -> m.copy(exiting = m.exiting - id) }
+            } finally {
+                motionJobs.remove(id)
+            }
+        }
+    }
 
     /** suspends to return the new row id: callers navigate to the list they just made. */
     suspend fun createList(name: String, colorIndex: Int): Long = repo.createList(name, colorIndex)

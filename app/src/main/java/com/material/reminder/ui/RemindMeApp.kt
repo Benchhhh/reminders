@@ -288,6 +288,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
             onQuery = vm::setQuery,
             onToggleCompleted = vm::toggleCompleted,
             onToggleDeleted = vm::toggleDeleted,
+            onUndelete = vm::undelete,
             onListRename = vm::editList,
             onListDuplicate = vm::duplicateList,
             onListPin = vm::togglePin,
@@ -372,6 +373,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
                                 onDelete = vm::delete,
                                 onToggleCompleted = vm::toggleCompleted,
                                 onToggleDeleted = vm::toggleDeleted,
+                                onUndelete = vm::undelete,
                             )
                         }
                     }

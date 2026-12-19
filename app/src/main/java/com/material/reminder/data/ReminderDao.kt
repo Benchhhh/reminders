@@ -11,20 +11,29 @@ import kotlinx.coroutines.flow.Flow
 interface ReminderDao {
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 0 AND deleted = 0 " +
+        "SELECT * FROM reminders WHERE done = 0 " +
+            "AND deletedAt IS NULL " +
             "ORDER BY nextTriggerAt IS NULL, nextTriggerAt ASC"
     )
     fun observeUpcoming(): Flow<List<Reminder>>
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 1 AND deleted = 0 " +
+        "SELECT * FROM reminders WHERE done = 1 AND deletedAt IS NULL " +
             "ORDER BY COALESCE(spawnedFrom, id) DESC, id DESC"
     )
     fun observeCompleted(): Flow<List<Reminder>>
 
+    /** Recently deleted first; the Deleted section is a bounded "recent" view. */
     @Query(
-        "SELECT * FROM reminders WHERE done = 0 AND deleted = 0 AND nextTriggerAt IS NOT NULL " +
+        "SELECT * FROM reminders WHERE deletedAt IS NOT NULL " +
+            "ORDER BY deletedAt DESC LIMIT :limit"
+    )
+    fun observeDeleted(limit: Int): Flow<List<Reminder>>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND nextTriggerAt IS NOT NULL " +
             "AND mirrorOf IS NULL " +
+            "AND deletedAt IS NULL " +
             "ORDER BY nextTriggerAt ASC LIMIT :limit"
     )
     suspend fun upcoming(limit: Int): List<Reminder>
@@ -53,7 +62,10 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders WHERE spawnedFrom = :parentId")
     suspend fun descendantsOf(parentId: Long): List<Reminder>
 
-    @Query("SELECT * FROM reminders WHERE groupId = :groupId AND done = 0 AND mirrorOf IS NULL")
+    @Query(
+        "SELECT * FROM reminders WHERE groupId = :groupId AND done = 0 " +
+            "AND mirrorOf IS NULL AND deletedAt IS NULL"
+    )
     suspend fun activeInstances(groupId: Long): List<Reminder>
 
     @Query("SELECT COUNT(*) FROM reminders WHERE groupId = :groupId AND nextTriggerAt = :at")
@@ -62,6 +74,9 @@ interface ReminderDao {
     @Query("UPDATE reminders SET groupId = :groupId WHERE id = :id")
     suspend fun setGroupId(id: Long, groupId: Long)
 
+    @Query("UPDATE reminders SET calendarEventId = :eventId WHERE id = :id")
+    suspend fun setCalendarEventId(id: Long, eventId: Long?)
+
     @Query("DELETE FROM reminders WHERE mirrorOf = :ownerId")
     suspend fun deleteMirrorsOf(ownerId: Long)
 
@@ -69,17 +84,8 @@ interface ReminderDao {
     suspend fun countInList(listId: Long): Int
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 1 AND deleted = 0 AND completedAt IS NOT NULL " +
-            "AND completedAt <= :cutoff"
+        "SELECT * FROM reminders WHERE done = 1 AND completedAt IS NOT NULL " +
+            "AND completedAt <= :cutoff AND deletedAt IS NULL"
     )
     suspend fun expiredCompleted(cutoff: Long): List<Reminder>
-
-    @Query(
-        "SELECT * FROM reminders WHERE done = 1 AND deleted = 1 " +
-            "ORDER BY COALESCE(deletedAt, completedAt, id) DESC, id DESC"
-    )
-    fun observeDeleted(): Flow<List<Reminder>>
-
-    @Query("UPDATE reminders SET deleted = 1, deletedAt = :now WHERE id IN (:ids)")
-    suspend fun markDeleted(ids: List<Long>, now: Long)
 }

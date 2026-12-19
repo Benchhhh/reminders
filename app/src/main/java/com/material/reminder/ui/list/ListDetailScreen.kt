@@ -57,7 +57,8 @@ fun ListDetailScreen(
     onUncheck: (Long) -> Unit,
     onDelete: (Long) -> Unit,
     onToggleCompleted: () -> Unit,
-    onToggleDeleted: () -> Unit,
+    onToggleDeleted: () -> Unit = {},
+    onUndelete: (Long) -> Unit = {},
 ) {
     val upcoming = state.upcoming.filter { it.listId == list.id }
     val completed = state.completed.filter { it.listId == list.id }
@@ -170,11 +171,12 @@ fun ListDetailScreen(
             }
             completedSection(
                 completed = completed,
-                deleted = deleted,
                 state = state,
                 listNameFor = { r -> if (scheduledHost) ownerName(r) else "" },
                 onToggleCompleted = onToggleCompleted,
                 onToggleDeleted = onToggleDeleted,
+                onUndelete = onUndelete,
+                deleted = deleted,
                 onUncheck = onUncheck,
                 onEdit = onEdit,
                 onDelete = onDelete,

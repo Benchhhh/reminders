@@ -98,7 +98,7 @@ fun SettingsScreen(
                 )
                 SettingsRow(
                     title = "Auto-delete completed reminders",
-                    support = "Moves checked-off reminders to the Deleted list after the chosen period",
+                    support = "Removes checked-off reminders after the chosen period",
                     value = autoDelete.label,
                     position = 1,
                     sectionSize = 2,

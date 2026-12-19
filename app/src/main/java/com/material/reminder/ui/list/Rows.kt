@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
@@ -144,6 +145,8 @@ fun SectionHeader(title: String) {
  * Checkbox, title, relative time / overdue, delete; tapping the row edits it.
  * [checked] may lead the DB during the completion hold; [leaving] slides the row out
  * to the left, [growIn] slides it in from the left (when it lands in a section).
+ * [enterDelayMs] holds that slide back — the completed section staggers its rows so
+ * they fly out one after another instead of all at once.
  */
 @Composable
 fun ReminderRow(
@@ -155,7 +158,15 @@ fun ReminderRow(
     checked: Boolean = reminder.done,
     leaving: Boolean = false,
     growIn: Boolean = false,
+    enterDelayMs: Int = 0,
+    cascadeOnce: MutableSet<Long>? = null,
+    cascadeFreshMs: Long? = null,
     highlight: Boolean = false,
+    /** Deleted-section tombstone: never opens the editor, never deletes again;
+     *  the checkbox and the trailing icon become the restore affordance, and the
+     *  supporting line says when it was deleted instead of when it was due. */
+    deleted: Boolean = false,
+    onUndelete: () -> Unit = {},
     onComplete: () -> Unit,
     onUncheck: () -> Unit,
     onEdit: () -> Unit,
@@ -180,11 +191,32 @@ fun ReminderRow(
     // Keyed on growIn, not the Animatable: when a row's LazyColumn key moves it
     // between sections the composition (and remember) survives, so the remembered
     // Animatable(1f) would never replay the slide — snap back before animating.
-    val enter = remember { Animatable(if (growIn) 0f else 1f) }
+    // [cascadeOnce] makes the slide a per-open one-shot: the row joins the section's
+    // cascade set as it composes, and only a NEW member plays the fly-out. The set
+    // outlives the composition, so remounts (page nav, background, re-scroll) render
+    // the row settled; the section clears the set on re-open to play the cascade again.
+    // [cascadeFreshMs] is that open's start time: a row that composes only after the
+    // cascade has passed (being scrolled into view) settles where it is instead of
+    // replaying — the cascade ran off-screen for it. null skips the freshness test
+    // (a row that just completed: its slide is the tick's acknowledgement).
+    val playsEnter = growIn && (cascadeOnce?.let { set ->
+        remember {
+            set.add(reminder.id) &&
+                (cascadeFreshMs == null || System.currentTimeMillis() - cascadeFreshMs < 1200)
+        }
+    } ?: true)
+    val enter = remember { Animatable(if (playsEnter) 0f else 1f) }
     LaunchedEffect(growIn) {
-        if (growIn) {
+        if (playsEnter) {
             enter.snapTo(0f)
-            enter.animateTo(1f, spring(dampingRatio = 0.75f, stiffness = 420f))
+            if (enterDelayMs > 0) delay(enterDelayMs.toLong())
+            // Completed fly-outs snap in harder than the upcoming-row settle:
+            // the cascade reads as one quick burst, not a slow drift.
+            enter.animateTo(
+                1f,
+                if (cascadeOnce != null) spring(dampingRatio = 0.9f, stiffness = 1200f)
+                else spring(dampingRatio = 0.75f, stiffness = 420f),
+            )
         }
     }
 
@@ -210,7 +242,7 @@ fun ReminderRow(
             fadeOut(animationSpec = tween(220)),
     ) {
         SegmentedListItem(
-            onClick = onEdit,
+            onClick = { if (!deleted) onEdit() },
             shapes = ListItemDefaults.segmentedShapes(position, sectionSize),
             // Stock segmented fill is plain `surface` — invisible on this page; keep the
             // app's established tonal row fill under the segmented geometry.
@@ -230,7 +262,9 @@ fun ReminderRow(
             leadingContent = {
                 RoundCheckbox(
                     checked = checked,
-                    onCheckedChange = { if (checked) onUncheck() else onComplete() },
+                    onCheckedChange = {
+                        if (deleted) onUndelete() else if (checked) onUncheck() else onComplete()
+                    },
                 )
             },
             overlineContent =
@@ -243,6 +277,15 @@ fun ReminderRow(
             supportingContent = {
                 Text(
                     text = when {
+                        deleted -> {
+                            // rememberNow is a minute-level shared clock and can lag a just-pressed
+                            // delete; advance it to the delete time so the relative formatter never
+                            // sees a "future" date ("Deleted In 0 minutes").
+                            val whenDeleted = reminder.deletedAt ?: now
+                            val clock = maxOf(now, whenDeleted)
+                            "Deleted " + if (clock - whenDeleted < 45_000) "just now"
+                            else relWithWeekday(whenDeleted, clock)
+                        }
                         reminder.done && at != null ->
                             // In the Completed section (DB `done`, not the optimistic
                             // checkbox — the label flips exactly when the row lands in
@@ -270,14 +313,22 @@ fun ReminderRow(
                 )
             },
             trailingContent = {
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Delete")
+                if (deleted) {
+                    IconButton(onClick = onUndelete) {
+                        // Refresh glyph: the core icon set (no extended dependency)
+                        // has no restore arrow; the circular refresh reads the same.
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Restore")
+                    }
+                } else {
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete")
+                    }
                 }
             },
         ) {
             Text(
                 text = reminder.title,
-                color = if (checked) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                color = if (checked || deleted) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
                 textDecoration = if (checked) TextDecoration.LineThrough else null,
             )
         }

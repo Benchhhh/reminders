@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -128,6 +129,7 @@ fun HomeScreen(
     onQuery: (String) -> Unit,
     onToggleCompleted: () -> Unit,
     onToggleDeleted: () -> Unit,
+    onUndelete: (Long) -> Unit,
     onListRename: (id: Long, name: String, colorIndex: Int) -> Unit,
     onListDuplicate: (Long) -> Unit,
     onListPin: (ReminderList) -> Unit,
@@ -502,13 +504,14 @@ fun HomeScreen(
 
                     completedSection(
                         completed = state.completed,
-                        deleted = state.deleted,
                         state = state,
                         listNameFor = { r ->
                             state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty()
                         },
                         onToggleCompleted = onToggleCompleted,
                         onToggleDeleted = onToggleDeleted,
+                        onUndelete = onUndelete,
+                        deleted = state.deleted,
                         onUncheck = onUncheck,
                         onEdit = onEdit,
                         onDelete = onDelete,
@@ -516,6 +519,24 @@ fun HomeScreen(
                 }
             }
 
+            // Tap anywhere outside the open speed dial: a transparent layer over the
+            // list but UNDER the search pill / inline bar (they compose later, so
+            // they paint above it) and under the FAB slot. That keeps the search
+            // icon's own two-beat close (activateSearch) intact — the tap never
+            // lands on this layer when it hits the pill, so the menu's fold and the
+            // pill's expansion stay one coordinated move instead of two races.
+            if (dialOpen) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.12f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { dialOpen = false },
+                        ),
+                )
+            }
             if (searchActive) {
                 // Tap anywhere outside the pill: end the search, pill pops back into
                 // place. The query survives, so the results stay readable/tappable.

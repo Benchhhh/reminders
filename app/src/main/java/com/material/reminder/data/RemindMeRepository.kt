@@ -13,6 +13,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.time.ZonedDateTime
 
 /**
@@ -33,11 +37,15 @@ class RemindMeRepository(
     private val reminders = db.reminderDao()
     private val lists = db.listDao()
 
+    // The "Event" mirror into the system calendar (see [CalendarEvents]).
+    private val calendarEvents = CalendarEvents(context)
+
     // region reads
 
     fun observeUpcoming() = reminders.observeUpcoming()
     fun observeCompleted() = reminders.observeCompleted()
-    fun observeDeleted() = reminders.observeDeleted()
+    /** Bounded "recently deleted" feed for the Deleted section. */
+    fun observeDeleted(limit: Int = 100) = reminders.observeDeleted(limit)
     fun observeLists() = lists.observeAll()
     suspend fun upcomingSnapshot(limit: Int) = reminders.upcoming(limit)
 
@@ -72,7 +80,23 @@ class RemindMeRepository(
         // preview promotes it (it keeps its time, gains a real alarm, and the owner
         // immediately re-derives a fresh preview below).
         val promotedFrom = reminder.mirrorOf
-        var stored = reminder.copy(nextTriggerAt = next, snoozedUntil = null, mirrorOf = null)
+        // The editor's "Event" request rides on calendarEventId: NULL = no event,
+        // -1 = create one on this save, id > 0 = keep/refresh that event. Only NULL
+        // or a real event id ever reaches the row.
+        val prev = if (reminder.id != 0L) reminders.byId(reminder.id) else null
+        val incomingEvent = reminder.calendarEventId
+        val priorEvent = prev?.calendarEventId?.takeIf { it > 0L }
+        val keepEventId = when {
+            incomingEvent != null && incomingEvent > 0L -> incomingEvent
+            incomingEvent == -1L -> priorEvent
+            else -> null
+        }
+        var stored = reminder.copy(
+            nextTriggerAt = next,
+            snoozedUntil = null,
+            mirrorOf = null,
+            calendarEventId = keepEventId,
+        )
         // The "Scheduled" group is system-hosted: a real reminder living there shows
         // up right next to its own preview (duplicate rows). Redirect to a normal group.
         val host = scheduledHostId()
@@ -84,7 +108,6 @@ class RemindMeRepository(
         // completedAt, so an edit of a completed row keeps its original timestamp;
         // un-completing through the editor clears it like restore() does.
         if (stored.completedAt == null && stored.id != 0L) {
-            val prev = reminders.byId(stored.id)
             // Newly completed via the editor (prev not done): START the auto-delete
             // countdown now; an edit of an already-completed row keeps prev.completedAt.
             stored = stored.copy(
@@ -99,6 +122,33 @@ class RemindMeRepository(
         // A repeating row saved without a group becomes the root of its own instance group.
         if (stored.repeat != RepeatPreset.NONE && stored.groupId == null) {
             reminders.setGroupId(id, id)
+        }
+        // Keep the calendar mirror in step with the row that was just written: the
+        // event anchors on the armed trigger, else on the picked wall-clock instant
+        // (a fired/past row still mirrors to a real — if historical — event).
+        if (incomingEvent == null) {
+            priorEvent?.let { calendarEvents.delete(it) }
+        } else {
+            val finalRow = stored.copy(id = id)
+            val start = finalRow.nextTriggerAt
+                ?: finalRow.localTime.takeIf { it > 0L }?.let {
+                    NextTrigger.wallClock(finalRow).atZone(ZoneId.of(finalRow.zoneId))
+                        .toInstant().toEpochMilli()
+                }
+            val event = if (start != null) {
+                calendarEvents.upsert(
+                    keepEventId,
+                    finalRow.title,
+                    finalRow.notes,
+                    start,
+                    start + EVENT_LENGTH_MS,
+                    rruleFor(finalRow),
+                )
+            } else {
+                null
+            }
+            if (event != null && event != keepEventId) reminders.setCalendarEventId(id, event)
+            if (event == null && keepEventId == null) priorEvent?.let { calendarEvents.delete(it) }
         }
         scheduler.cancel(id)
         if (next != null) scheduler.schedule(stored.copy(id = id))
@@ -152,6 +202,9 @@ class RemindMeRepository(
                         spawnedFrom = r.id,
                         groupId = group,
                         completedAt = null,
+                        // A calendar event belongs to the row the user edited;
+                        // auto-spawned successors never inherit it.
+                        calendarEventId = null,
                     )
                     child = proto.copy(id = reminders.insert(proto))
                 }
@@ -211,6 +264,7 @@ class RemindMeRepository(
                     scheduler.cancel(other.id)
                     Notifier.dismiss(context, other.id)
                     reminders.deleteMirrorsOf(other.id)
+                    other.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
                     reminders.delete(other)
                 }
                 reminders.update(stored)
@@ -232,18 +286,22 @@ class RemindMeRepository(
     }
 
     /**
-     * Auto-delete sweep: moves each completed reminder whose individual countdown
+     * Auto-delete sweep: removes each completed reminder whose individual countdown
      * ([Reminder.completedAt], started when it was checked off) has passed [cutoff]
-     * — the cutoff an [AutoDeleteWindow] computes for "now" — into the Deleted
-     * section (flagged, kept). Rows never completed, or un-completed since
-     * (timestamp cleared), are exempt; each survivor keeps its own clock. Returns
-     * the number moved. Mirrors are previews of LIVE series and only done rows are
-     * ever swept, so there is nothing to clean up there.
+     * — the cutoff an [AutoDeleteWindow] computes for "now". Rows never completed, or
+     * un-completed since (timestamp cleared), are exempt; each survivor keeps its own
+     * clock. Returns the number deleted.
      */
-    suspend fun trashExpiredCompleted(cutoff: Long): Int = io {
+    suspend fun pruneExpiredCompleted(cutoff: Long): Int = io {
         val expired = reminders.expiredCompleted(cutoff)
         if (expired.isEmpty()) return@io 0
-        reminders.markDeleted(expired.map { it.id }, System.currentTimeMillis())
+        expired.forEach { r ->
+            disarm(r.id) // completed rows are already disarmed; defensive
+            r.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
+            reminders.delete(r)
+            reminders.deleteMirrorsOf(r.id)
+        }
+        mirrorLock.withLock { pruneScheduled() }
         refreshWidget()
         expired.size
     }
@@ -307,11 +365,63 @@ class RemindMeRepository(
     suspend fun delete(id: Long) = io {
         val r = reminders.byId(id) ?: return@io
         disarm(id)
+        r.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
         reminders.delete(r)
         mirrorLock.withLock {
             reminders.deleteMirrorsOf(id)
             pruneScheduled()
         }
+        refreshWidget()
+    }
+
+    /**
+     * User-facing delete: the row becomes a tombstone (`deletedAt` set) and lands in the
+     * Deleted section, KEEPING its done flag and listId so [undelete] puts it back
+     * exactly where it was. Everything live-only goes: alarm disarmed, notification
+     * dismissed, calendar mirror removed (the reminder may come back; a stale event
+     * would double-book), previews dropped. Hard purge stays in [delete] for the
+     * auto-delete sweep.
+     */
+    suspend fun softDelete(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        if (r.deletedAt != null) return@io
+        disarm(id)
+        Notifier.dismiss(context, id)
+        r.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
+        db.withTransaction {
+            reminders.deleteMirrorsOf(id)
+            reminders.update(
+                r.copy(
+                    deletedAt = System.currentTimeMillis(),
+                    nextTriggerAt = null,
+                    snoozedUntil = null,
+                    calendarEventId = null,
+                ),
+            )
+        }
+        mirrorLock.withLock { pruneScheduled() }
+        refreshWidget()
+    }
+
+    /** Take a tombstone out of Deleted: a completed row returns to Completed, an active
+     *  one gets a fresh next trigger (the schedule clock resumes from NOW — an old
+     *  instant is not replayed as a surprise alarm) and re-arms if it is in the future. */
+    suspend fun undelete(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        if (r.deletedAt == null) return@io
+        val restored = if (r.done) {
+            r.copy(deletedAt = null)
+        } else {
+            val next = NextTrigger.compute(r, ZonedDateTime.now())
+            r.copy(deletedAt = null, nextTriggerAt = next, snoozedUntil = null)
+        }
+        reminders.update(restored)
+        if (!restored.done && restored.nextTriggerAt != null &&
+            restored.nextTriggerAt > System.currentTimeMillis()
+        ) {
+            scheduler.schedule(restored)
+        }
+        syncMirror(id)
         refreshWidget()
     }
 
@@ -345,12 +455,16 @@ class RemindMeRepository(
             order.forEachIndexed { i, l -> lists.setPosition(l.id, i) }
             val now = ZonedDateTime.now()
             // Mirrors are derived data — never copy them (their owners get fresh ones).
-            reminders.all().filter { it.listId == id && it.mirrorOf == null }.forEach { r ->
+            reminders.all()
+                .filter { it.listId == id && it.mirrorOf == null && it.deletedAt == null }
+                .forEach { r ->
                 val next = if (r.done) null else NextTrigger.compute(r, now)
                 // A copy starts a brand-new group of its own — never shares the
                 // original's instance chain.
                 val saved = r.copy(
                     id = 0, listId = newId, nextTriggerAt = next, groupId = null, spawnedFrom = null,
+                    // The original keeps its calendar event; the copy starts without one.
+                    calendarEventId = null,
                 )
                 val newRid = reminders.insert(saved)
                 if (saved.repeat != RepeatPreset.NONE) reminders.setGroupId(newRid, newRid)
@@ -385,6 +499,7 @@ class RemindMeRepository(
             db.withTransaction {
                 reminders.all().filter { it.listId == list.id }.forEach {
                     disarm(it.id)
+                    it.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
                     reminders.delete(it)
                     reminders.deleteMirrorsOf(it.id) // previews of these owners live in "Scheduled"
                 }
@@ -441,6 +556,42 @@ class RemindMeRepository(
         val all = lists.all()
         return all.firstOrNull { it.name == "Reminders" && !it.isSystem }?.id
             ?: all.filter { !it.isSystem }.minByOrNull { it.id }?.id
+    }
+
+    /**
+     * RFC 5545 recurrence rule mirroring the row's repeat schedule onto the calendar
+     * event, so the whole series shows up ahead of time in any calendar app. UNTIL
+     * carries [Reminder.endsAt] (the inclusive end-of-series instant) so the series
+     * ends exactly when the app's end date says it does. MONTHLY keeps the plain day
+     * anchor: the app clamps e.g. "31st" into short months while a calendar client
+     * skips them — RFC 5545 cannot express the clamp. Null = no rule (non-repeating
+     * or broken repeat parameters).
+     */
+    private fun rruleFor(r: Reminder): String? {
+        val freq = when (r.repeat) {
+            RepeatPreset.NONE -> return null
+            RepeatPreset.DAILY -> "FREQ=DAILY"
+            RepeatPreset.WEEKDAYS -> "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+            RepeatPreset.WEEKENDS -> "FREQ=WEEKLY;BYDAY=SA,SU"
+            RepeatPreset.WEEKLY ->
+                if (r.repeatAnchor < 1 || r.repeatAnchor > 7) null
+                else "FREQ=WEEKLY;BYDAY=${DAY_ABBR[r.repeatAnchor - 1]}"
+            RepeatPreset.MONTHLY ->
+                if (r.repeatAnchor < 1 || r.repeatAnchor > 31) null
+                else "FREQ=MONTHLY;BYMONTHDAY=${r.repeatAnchor}"
+            RepeatPreset.YEARLY ->
+                if (NextTrigger.yearMonth(r.repeatAnchor) !in 1..12 ||
+                    NextTrigger.yearDay(r.repeatAnchor) !in 1..31
+                ) null
+                else "FREQ=YEARLY;BYMONTH=${NextTrigger.yearMonth(r.repeatAnchor)};BYMONTHDAY=${NextTrigger.yearDay(r.repeatAnchor)}"
+            RepeatPreset.CUSTOM -> {
+                val days = (1..7).filter { r.repeatAnchor and (1 shl (it - 1)) != 0 }
+                    .joinToString(",") { DAY_ABBR[it - 1] }
+                if (days.isEmpty()) null else "FREQ=WEEKLY;BYDAY=$days"
+            }
+        } ?: return null
+        val until = r.endsAt?.let { "UNTIL=" + RRULE_UTC.format(Instant.ofEpochMilli(it)) }
+        return listOfNotNull(freq, until).joinToString(";")
     }
 
     /**
@@ -514,7 +665,8 @@ class RemindMeRepository(
         healScheduledHost()
         val now = ZonedDateTime.now()
         val nowMs = now.toInstant().toEpochMilli()
-        reminders.all().filter { !it.done && it.mirrorOf == null }.forEach { r ->
+        // Deleted tombstones stay parked: never re-arm or reschedule them.
+        reminders.all().filter { !it.done && it.mirrorOf == null && it.deletedAt == null }.forEach { r ->
             var next = NextTrigger.compute(r, now)
             if (r.repeat != RepeatPreset.NONE) {
                 // Same chain catch-up as fire(): advance instance-by-instance from the
@@ -585,5 +737,10 @@ class RemindMeRepository(
         const val SCHEDULED_LIST = "Scheduled"
         /** Name of the first-run list seeded when the database has no lists. */
         const val DEFAULT_LIST = "Reminders"
+        /** Default duration of a mirrored calendar event: one hour. */
+        const val EVENT_LENGTH_MS = 3_600_000L
+        internal val DAY_ABBR = arrayOf("MO", "TU", "WE", "TH", "FR", "SA", "SU")
+        internal val RRULE_UTC: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
     }
 }

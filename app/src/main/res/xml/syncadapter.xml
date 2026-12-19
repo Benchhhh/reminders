@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Declares the app as a (no-op) sync adapter for the calendar authority. This is the
+     platform's gate for creating a calendar row under an app-owned local account on
+     devices that have none — the "sync" never syncs: the account exists purely to own
+     the local fallback calendar. -->
+<sync-adapter xmlns:android="http://schemas.android.com/apk/res/android"
+    android:contentAuthority="com.android.calendar"
+    android:accountType="com.material.reminder.calendar"
+    android:userVisible="false"
+    android:allowParallelSyncs="false"
+    android:isAlwaysSyncable="true" />

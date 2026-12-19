@@ -18,6 +18,8 @@ object Notifier {
     const val CHANNEL = "reminders"
     const val URGENT_CHANNEL = "reminders_urgent"
     const val URGENT_LIVE_CHANNEL = "reminders_urgent_live"
+    /** Event reminders fire silently: the calendar app owns the audible alert. */
+    const val SILENT_CHANNEL = "reminders_silent"
 
     /** Tapping the notification opens the group holding the reminder and flashes its row. */
     const val EXTRA_OPEN_REMINDER = "open_reminder_id"
@@ -42,6 +44,15 @@ object Notifier {
                 CHANNEL,
                 context.getString(R.string.channel_reminders),
                 NotificationManager.IMPORTANCE_HIGH,
+            )
+        )
+        // Silent companion of CHANNEL for reminders that mirror a calendar Event —
+        // same card and actions, no sound, no heads-up.
+        manager.createNotificationChannel(
+            NotificationChannel(
+                SILENT_CHANNEL,
+                context.getString(R.string.channel_reminders_silent),
+                NotificationManager.IMPORTANCE_LOW,
             )
         )
         // Urgent fires are alarm-style: same ring class as the clock app.
@@ -93,7 +104,13 @@ object Notifier {
 
         val builder = NotificationCompat.Builder(
             context,
-            if (reminder.urgent) URGENT_CHANNEL else CHANNEL,
+            when {
+                reminder.urgent -> URGENT_CHANNEL
+                // Event mirror present: the calendar rings for it, so this card is
+                // silent — unless Urgent is on, which always wins.
+                (reminder.calendarEventId ?: 0L) > 0L -> SILENT_CHANNEL
+                else -> CHANNEL
+            },
         )
             .setSmallIcon(R.drawable.ic_stat_reminder)
             .setContentTitle(reminder.title)

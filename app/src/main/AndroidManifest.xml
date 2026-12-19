@@ -3,6 +3,10 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- "Event" mirror: find the default calendar (READ) and create/update/delete
+         its events (WRITE) through the documented CalendarContract provider. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Granted automatically once the user makes RemindMe the alarm-clock app
@@ -12,6 +16,11 @@
     <!-- Live Update promotion (status-bar chip, expanded card on the shelf and
          lock screen). Non-runtime permission: declaring it is enough. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- Sync-adapter registration (calendar-less-device fallback calendar only). -->
+    <uses-permission android:name="android.permission.WRITE_SYNC_SETTINGS" />
+    <uses-permission
+        android:name="android.permission.AUTHENTICATE_ACCOUNTS"
+        android:maxSdkVersion="22" />
 
     <!-- Predictive back gestures: Navigation Compose animates every screen
          push/pop in step with the swipe gesture only when this is on. -->
@@ -93,5 +102,33 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/reminder_widget_info" />
         </receiver>
+
+        <!--
+          Fallback only: declares ownership of the com.material.reminder.calendar account type
+          so the app can provision a local calendar when the DEVICE has none (fresh emulator,
+          kiosk device). On any phone with a real calendar account the events go to that
+          default calendar instead and sync through it normally. No-op stub: no sign-in, no sync.
+        -->
+        <service
+            android:name=".data.CalendarAuthenticatorService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accounts.AccountAuthenticator"
+                android:resource="@xml/authenticator" />
+        </service>
+
+        <service
+            android:name=".data.CalendarSyncService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.content.SyncAdapter" />
+            </intent-filter>
+            <meta-data
+                android:name="android.content.SyncAdapter"
+                android:resource="@xml/syncadapter" />
+        </service>
     </application>
 </manifest>

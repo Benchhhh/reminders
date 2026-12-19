@@ -77,7 +77,8 @@ object NextTrigger {
      * One shared pattern matcher for [compute] and [after]. [floorDate] is the
      * earliest date a series may open on (its picked start date, clamped to
      * today). Any broken repeat parameter (empty custom mask, WEEKLY anchor
-     * outside 1..7, MONTHLY anchor 0) returns null instead of scanning forever.
+     * outside 1..7, MONTHLY anchor 0, malformed YEARLY month-day anchor) returns
+     * null instead of scanning forever.
      */
     private fun nextFor(
         r: Reminder,
@@ -96,6 +97,9 @@ object NextTrigger {
         RepeatPreset.MONTHLY ->
             if (r.repeatAnchor < 1) null
             else nextMonthly(floorDate, time, zone, t, r.repeatAnchor)
+        RepeatPreset.YEARLY ->
+            if (yearMonth(r.repeatAnchor) !in 1..12 || yearDay(r.repeatAnchor) !in 1..31) null
+            else nextYearly(floorDate, time, zone, t, r.repeatAnchor)
         RepeatPreset.CUSTOM ->
             if (r.repeatAnchor and 0x7F == 0) null
             else scan(floorDate, time, zone, t) {
@@ -143,6 +147,39 @@ object NextTrigger {
             val zdt = ZonedDateTime.of(month.withDayOfMonth(day), time, zone)
             if (zdt.isAfter(t)) return zdt.toInstant().toEpochMilli()
             month = month.plusMonths(1)
+        }
+        return null
+    }
+
+    /** YEARLY anchor packs a month-day: month*100+day, so 1218 = Dec 18, 229 = Feb 29. */
+    fun yearMonth(anchor: Int): Int = anchor / 100
+
+    fun yearDay(anchor: Int): Int = anchor % 100
+
+    /**
+     * Month-day anchor clamps like [nextMonthly]: a "Feb 29" reminder fires on
+     * the 28th in common years, on the 29th when one exists.
+     */
+    private fun nextYearly(
+        firstDate: LocalDate,
+        time: LocalTime,
+        zone: ZoneId,
+        t: ZonedDateTime,
+        anchor: Int,
+    ): Long? {
+        val month = yearMonth(anchor)
+        val day = yearDay(anchor)
+        var year = firstDate.year
+        val horizonYear = firstDate.plusDays(370).year
+        while (year <= horizonYear) {
+            val anchorMonth = LocalDate.of(year, month, 1)
+            val zdt = ZonedDateTime.of(
+                anchorMonth.withDayOfMonth(day.coerceIn(1, anchorMonth.lengthOfMonth())),
+                time,
+                zone,
+            )
+            if (zdt.isAfter(t)) return zdt.toInstant().toEpochMilli()
+            year++
         }
         return null
     }
