@@ -88,4 +88,9 @@ interface ReminderDao {
             "AND completedAt <= :cutoff AND deletedAt IS NULL"
     )
     suspend fun expiredCompleted(cutoff: Long): List<Reminder>
+
+    @Query(
+        "SELECT * FROM reminders WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff"
+    )
+    suspend fun expiredDeleted(cutoff: Long): List<Reminder>
 }

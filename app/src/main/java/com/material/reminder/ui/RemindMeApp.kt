@@ -97,6 +97,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
     val inlineBar by vm.inlineBar.collectAsStateWithLifecycle()
     val accessibility by vm.accessibility.collectAsStateWithLifecycle()
     val autoDelete by vm.autoDelete.collectAsStateWithLifecycle()
+    val autoClearDeleted by vm.autoClearDeleted.collectAsStateWithLifecycle()
 
     RequestNotificationPermission()
 
@@ -288,6 +289,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
             onQuery = vm::setQuery,
             onToggleCompleted = vm::toggleCompleted,
             onToggleDeleted = vm::toggleDeleted,
+            onToggleTag = vm::toggleTag,
             onUndelete = vm::undelete,
             onListRename = vm::editList,
             onListDuplicate = vm::duplicateList,
@@ -392,6 +394,9 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
                             onShapeIds = vm::setShapeIds,
                             autoDelete = autoDelete,
                             onAutoDelete = vm::setAutoDelete,
+                            autoClearDeleted = autoClearDeleted,
+                            onAutoClearDeleted = vm::setAutoClearDeleted,
+                            onClearLists = vm::clearLists,
                         )
                     }
                 }
@@ -445,6 +450,7 @@ fun RemindMeApp(app: RemindMeApplication, openTarget: StateFlow<OpenReminder?>) 
                     original = editing,
                     presetListId = editorPresetListId.takeIf { it > 0L },
                     lists = state.lists,
+                    knownTags = state.liveTags,
                     onDismiss = hideSheet,
                     onSave = {
                         vm.save(it)

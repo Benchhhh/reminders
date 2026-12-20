@@ -10,28 +10,36 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.material.reminder.RemindMeApplication
 import com.material.reminder.data.AutoDeleteWindow
+import com.material.reminder.data.AutoClearDeletedWindow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
- * Auto-deletes completed reminders whose allotted time has elapsed. Each row carries
- * its own [com.material.reminder.data.Reminder.completedAt] countdown start, so the
- * sweep deletes individuals whose timestamp passed the window's cutoff. An unchecked
- * reminder has its timestamp cleared, so it stays exempt until completed again — the
- * countdown then restarts at the full window.
+ * Sweeps the two timed cleanups: auto-DELETES completed reminders whose allotted time
+ * has elapsed (each row carries its own [com.material.reminder.data.Reminder.completedAt]
+ * countdown start, so the sweep deletes individuals whose timestamp passed the window's
+ * cutoff; an unchecked reminder has its timestamp cleared and stays exempt until
+ * completed again — the countdown then restarts at the full window), and auto-CLEARS
+ * the Deleted list by hard-purging tombstones past the [AutoClearDeletedWindow] cutoff.
  */
 class AutoDeleteWorker(appContext: Context, params: WorkerParameters) :
     CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext as RemindMeApplication
+        val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val window = AutoDeleteWindow.fromName(
-            app.getSharedPreferences("settings", Context.MODE_PRIVATE)
-                .getString(AutoDeleteWindow.PREF_KEY, null),
+            prefs.getString(AutoDeleteWindow.PREF_KEY, null),
         )
         if (window.days > 0) {
             app.repository.pruneExpiredCompleted(window.cutoffMs(System.currentTimeMillis()))
+        }
+        val clearWindow = AutoClearDeletedWindow.fromName(
+            prefs.getString(AutoClearDeletedWindow.PREF_KEY, null),
+        )
+        if (clearWindow.days > 0) {
+            app.repository.pruneExpiredDeleted(clearWindow.cutoffMs(System.currentTimeMillis()))
         }
         Result.success()
     }

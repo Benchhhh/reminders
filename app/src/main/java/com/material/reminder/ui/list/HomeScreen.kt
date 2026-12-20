@@ -13,9 +13,12 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FabPosition
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
@@ -90,6 +94,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import com.material.reminder.data.ReminderList
 import com.material.reminder.ui.settings.BarStyle
 import com.material.reminder.ui.settings.HomeView
@@ -129,6 +137,8 @@ fun HomeScreen(
     onQuery: (String) -> Unit,
     onToggleCompleted: () -> Unit,
     onToggleDeleted: () -> Unit,
+    /** Toggle one tag chip in the search-mode filter bar. */
+    onToggleTag: (String) -> Unit,
     onUndelete: (Long) -> Unit,
     onListRename: (id: Long, name: String, colorIndex: Int) -> Unit,
     onListDuplicate: (Long) -> Unit,
@@ -187,6 +197,10 @@ fun HomeScreen(
     // Back (gesture, hardware key) collapses the pill instead of leaving the app —
     // inside the "home" destination this callback wins over the NavHost pop.
     BackHandler(enabled = searchActive) { searchActive = false }
+    // Second beat of the same gesture: with the bar already collapsed but the
+    // query still filtering the list, back clears the search rather than
+    // leaving the app. (setQuery("") also drops the tag-filter side of it.)
+    BackHandler(enabled = !searchActive && state.query.isNotBlank()) { onQuery("") }
     // While the keyboard is up the system spends the back gesture on hiding it and
     // never calls back into the app, so watch the keyboard: once it drops, collapse
     // the pill too — same as clicking outside it.
@@ -306,18 +320,21 @@ fun HomeScreen(
         // first, nulls last — the filters keep that order). Recomputed on data
         // changes and on the shared heartbeat, so crossing midnight quietly moves
         // rows between Today and Upcoming without any edit.
+        // "Scheduled" previews (mirrorOf) stay out everywhere: their live instance
+        // already shows once, under its own group. Hoisted once per data change —
+        // buckets, the due bar and the search hits all share it.
+        val realUpcoming = remember(state.upcoming) {
+            state.upcoming.filter { it.mirrorOf == null }
+        }
         val buckets = remember(state.upcoming, homeNow) {
             val endOfToday = LocalDate.now().plusDays(1)
                 .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            // "Scheduled" previews (mirrorOf) stay out everywhere: their live
-            // instance already shows once, under its own group.
-            val real = state.upcoming.filter { it.mirrorOf == null }
             HomeBuckets(
                 // Overdue are folded into Today (Apple-style), so Today = every
                 // trigger before tomorrow's midnight; Upcoming = tomorrow onwards.
-                today = real.filter { run { val at = it.nextTriggerAt; at != null && at < endOfToday } },
-                upcoming = real.filter { run { val at = it.nextTriggerAt; at != null && at >= endOfToday } },
-                todo = real.filter { it.nextTriggerAt == null },
+                today = realUpcoming.filter { run { val at = it.nextTriggerAt; at != null && at < endOfToday } },
+                upcoming = realUpcoming.filter { run { val at = it.nextTriggerAt; at != null && at >= endOfToday } },
+                todo = realUpcoming.filter { it.nextTriggerAt == null },
             )
         }
         // The adaptive pick. While the user is ON Home the pick is LOCKED: ticking
@@ -327,12 +344,17 @@ fun HomeScreen(
         // page or Settings re-picks silently, so returning shows the fullest
         // section without a surprise animation.
         var adaptivePick by remember { mutableStateOf<HomeView?>(null) }
-        LaunchedEffect(buckets, homeVisible, homeView) {
+        LaunchedEffect(buckets, homeVisible, homeView, searching) {
             if (homeView != HomeView.Adaptive) return@LaunchedEffect
             val cand = homeCandidate(buckets.today.size, buckets.upcoming.size, buckets.todo.size)
             val cur = adaptivePick
             when {
                 cur == null -> adaptivePick = cand
+                // Search mode NEVER re-picks the section: the bar shows the hit count
+                // while typing, and the search-filtered buckets must not silently
+                // retitle Home — clearing the query must land back on the section
+                // that was showing before (that retitle was the reported bug).
+                searching -> Unit
                 // Home visible (the watched screen): switch ONLY when the shown
                 // bucket empties out — that is the intentional animated moment.
                 homeVisible ->
@@ -380,32 +402,75 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
             ) {
                 item {
-                    // The section name crossfades when adaptive switching (or a
-                    // static setting landing) retitles Home in front of the user.
+                    // Search mode retitles the whole header to the hit count — its own
+                    // crossfade, with the date hidden for the duration. Leaving search
+                    // brings the section title back exactly as it was.
                     AnimatedContent(
-                        targetState = section,
+                        targetState = searching,
                         transitionSpec = {
                             (fadeIn(motion.fastEffectsSpec()) +
                                 slideInVertically(motion.fastEffectsSpec()) { it / 3 }) togetherWith
                                 fadeOut(motion.fastEffectsSpec())
                         },
-                        label = "homeSectionTitle",
-                    ) { sec ->
-                        Row(
-                            modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                sec.label,
-                                style = MaterialTheme.typography.displayLarge.copy(fontSize = 60.sp),
-                            )
-                            Text(
-                                dateLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 10.dp),
-                            )
+                        label = "homeTitleMode",
+                    ) { inSearch ->
+                        if (inSearch) {
+                            Row(
+                                modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                // Only the number gets its own motion: the new count
+                                // glides up in on a light spring as the old one glides
+                                // up and out, so per-keystroke updates read as a roll,
+                                // not a rebuild.
+                                AnimatedContent(
+                                    targetState = state.searchCount,
+                                    transitionSpec = {
+                                        val countSpec = spring<Float>(dampingRatio = 0.9f, stiffness = 800f)
+                                        val offsetSpec = spring<IntOffset>(dampingRatio = 0.9f, stiffness = 800f)
+                                        (fadeIn(countSpec) +
+                                            slideInVertically(offsetSpec) { it / 2 }) togetherWith
+                                            (fadeOut(countSpec) + slideOutVertically(offsetSpec) { -it / 2 })
+                                    },
+                                    label = "resultCount",
+                                ) { n ->
+                                    Text("$n", style = MaterialTheme.typography.displayLarge.copy(fontSize = 60.sp))
+                                }
+                                Text(
+                                    if (state.searchCount == 1) "result" else "results",
+                                    style = MaterialTheme.typography.displayLarge.copy(fontSize = 60.sp),
+                                )
+                            }
+                        } else {
+                            // The section name crossfades when adaptive switching (or a
+                            // static setting landing) retitles Home in front of the user.
+                            AnimatedContent(
+                                targetState = section,
+                                transitionSpec = {
+                                    (fadeIn(motion.fastEffectsSpec()) +
+                                        slideInVertically(motion.fastEffectsSpec()) { it / 3 }) togetherWith
+                                        fadeOut(motion.fastEffectsSpec())
+                                },
+                                label = "homeSectionTitle",
+                            ) { sec ->
+                                Row(
+                                    modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        sec.label,
+                                        style = MaterialTheme.typography.displayLarge.copy(fontSize = 60.sp),
+                                    )
+                                    Text(
+                                        dateLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(bottom = 10.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -414,13 +479,35 @@ fun HomeScreen(
                     // M3 Expressive wavy bar: how far the day has travelled toward the
                     // next due reminder (see [NextDueBar]). Series PREVIEW mirrors are
                     // excluded — the bar marks the next REAL firing, not a mirror row.
-                    item { NextDueBar(state.upcoming.filter { it.mirrorOf == null }, barStyle) }
+                    item { NextDueBar(realUpcoming, barStyle) }
                 }
 
                 if (searching) {
+                    // Tag chips: sideways scrollable, every tag anywhere in the feeds;
+                    // hidden while no reminder carries one. Selection ANDs into the
+                    // hit list (see RemindersViewModel.matches).
+                    if (state.allTags.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(start = 2.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                state.allTags.forEach { tag ->
+                                    FilterChip(
+                                        selected = tag.lowercase() in state.selectedTags,
+                                        onClick = { onToggleTag(tag) },
+                                        shape = RoundedCornerShape(50),
+                                        label = { Text("#$tag", maxLines = 1) },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     // Previews ("Scheduled" mirrors) are filtered: the real instance is
                     // already matched under its own group — showing both reads as a dup.
-                    val hits = state.upcoming.filter { it.mirrorOf == null }
+                    val hits = realUpcoming
                     if (hits.isEmpty()) {
                         item { SubduedNote("Nothing matches “${state.query}”.", start = 8.dp) }
                     }
@@ -440,6 +527,24 @@ fun HomeScreen(
                             onDelete = { onDelete(r.id) },
                         )
                     }
+
+                    // Completed/Deleted join search: the pill pair appears only when a
+                    // section holds a hit (completedSection bails when both lists are
+                    // empty), and expanding shows exactly the matching rows.
+                    completedSection(
+                        completed = state.completedMatches,
+                        deleted = state.deletedMatches,
+                        state = state,
+                        listNameFor = { r ->
+                            state.lists.firstOrNull { it.id == r.listId }?.name.orEmpty()
+                        },
+                        onToggleCompleted = onToggleCompleted,
+                        onToggleDeleted = onToggleDeleted,
+                        onUndelete = onUndelete,
+                        onUncheck = onUncheck,
+                        onEdit = onEdit,
+                        onDelete = onDelete,
+                    )
                 } else {
                     if (sectionList.isEmpty()) {
                         item {
@@ -700,9 +805,9 @@ private fun SearchPill(
     active: Boolean,
     onActivate: () -> Unit,
     focusRequester: FocusRequester,
-    shape: Shape = CircleShape,
     modifier: Modifier = Modifier,
 ) {
+    val focusManager = LocalFocusManager.current
     // Springy press: the pill dips while your finger is down, springs back on release.
     val pillSource = remember { MutableInteractionSource() }
     val pressed by pillSource.collectIsPressedAsState()
@@ -720,7 +825,7 @@ private fun SearchPill(
                 enabled = !active,
                 onClick = onActivate,
             ),
-        shape = shape,
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         // Height grows smoothly when the query wraps to more lines.
@@ -740,6 +845,11 @@ private fun SearchPill(
                 BasicTextField(
                     value = query,
                     onValueChange = onQuery,
+                    // The IME's action key is a magnifier, not "enter": tapping
+                    // it ends typing — keyboard collapses, and the ime-gone
+                    // watcher above folds the pill around the surviving query.
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(force = true) }),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),

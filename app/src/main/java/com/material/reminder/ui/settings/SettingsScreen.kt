@@ -1,6 +1,5 @@
 package com.material.reminder.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -27,20 +25,20 @@ import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.material.reminder.data.AutoDeleteWindow
+import com.material.reminder.data.AutoClearDeletedWindow
+import com.material.reminder.data.ClearScope
+import com.material.reminder.ui.AppSwitch
 import com.material.reminder.ui.list.SectionHeader
 
 /** Settings home: grouped sections (General, Appearance, Accessibility). */
@@ -59,12 +57,17 @@ fun SettingsScreen(
     onShapeIds: (Boolean) -> Unit,
     autoDelete: AutoDeleteWindow,
     onAutoDelete: (AutoDeleteWindow) -> Unit,
+    autoClearDeleted: AutoClearDeletedWindow,
+    onAutoClearDeleted: (AutoClearDeletedWindow) -> Unit,
+    onClearLists: (ClearScope) -> Unit,
 ) {
     // rememberSaveable: a dialog open during rotation/process death comes back
     // open instead of silently dropping the user's place.
     var barDialog by rememberSaveable { mutableStateOf(false) }
     var homeDialog by rememberSaveable { mutableStateOf(false) }
     var autoDeleteDialog by rememberSaveable { mutableStateOf(false) }
+    var autoClearDeletedDialog by rememberSaveable { mutableStateOf(false) }
+    var clearScopeDialog by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -93,7 +96,7 @@ fun SettingsScreen(
                     support = "Select what shows at the top of the home screen",
                     value = homeView.label,
                     position = 0,
-                    sectionSize = 2,
+                    sectionSize = 4,
                     onClick = { homeDialog = true },
                 )
                 SettingsRow(
@@ -101,8 +104,24 @@ fun SettingsScreen(
                     support = "Removes checked-off reminders after the chosen period",
                     value = autoDelete.label,
                     position = 1,
-                    sectionSize = 2,
+                    sectionSize = 4,
                     onClick = { autoDeleteDialog = true },
+                )
+                SettingsRow(
+                    title = "Auto-clear deleted reminders",
+                    support = "Removes reminders from the Deleted list after the chosen period",
+                    value = autoClearDeleted.label,
+                    position = 2,
+                    sectionSize = 4,
+                    onClick = { autoClearDeletedDialog = true },
+                )
+                SettingsRow(
+                    title = "Clear lists",
+                    support = "Empties the Completed or Deleted list right away",
+                    value = "",
+                    position = 3,
+                    sectionSize = 4,
+                    onClick = { clearScopeDialog = true },
                 )
             }
             SettingsGroup("Appearance") {
@@ -133,8 +152,8 @@ fun SettingsScreen(
                     onChecked = onLeftHanded,
                 )
                 SettingsSwitchRow(
-                    title = "Shape list identifiers",
-                    support = "Replaces colors with shapes to identify lists",
+                    title = "Colorblind mode",
+                    support = "Replaces colors with shapes as identifiers",
                     checked = accessibility.shapeIds,
                     position = 1,
                     sectionSize = 2,
@@ -187,6 +206,33 @@ fun SettingsScreen(
                 autoDeleteDialog = false
             },
             onDismiss = { autoDeleteDialog = false },
+        )
+    }
+
+    if (autoClearDeletedDialog) {
+        ChoiceListDialog(
+            entries = AutoClearDeletedWindow.entries.toList(),
+            labelOf = { it.label },
+            current = autoClearDeleted,
+            onPick = {
+                onAutoClearDeleted(it)
+                autoClearDeletedDialog = false
+            },
+            onDismiss = { autoClearDeletedDialog = false },
+        )
+    }
+
+    if (clearScopeDialog) {
+        // Action dialog, not a setting: no "current" choice, so no row carries a check.
+        ChoiceListDialog(
+            entries = ClearScope.entries.toList(),
+            labelOf = { it.label },
+            current = null,
+            onPick = {
+                onClearLists(it)
+                clearScopeDialog = false
+            },
+            onDismiss = { clearScopeDialog = false },
         )
     }
 }
@@ -268,12 +314,13 @@ private fun SettingsSwitchRow(
             )
         }
         Spacer(Modifier.width(16.dp))
-        Switch(checked = checked, onCheckedChange = onChecked)
+        AppSwitch(checked = checked, onCheckedChange = onChecked)
     }
 }
 
 /** Segmented card shared by the settings rows: per-position corner shapes and
  *  fills identical to home's list items, whole card clickable. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsCard(
     position: Int,
@@ -306,11 +353,12 @@ private fun SettingsCard(
  * check; BasicAlertDialog contributes no card of its own, so the rows are the
  * whole dialog.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun <T> ChoiceListDialog(
     entries: List<T>,
     labelOf: (T) -> String,
-    current: T,
+    current: T?,
     onPick: (T) -> Unit,
     onDismiss: () -> Unit,
 ) {

@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -30,15 +33,19 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.TimeScroll
 import androidx.compose.material3.VibrantTimePickerDialog
@@ -53,15 +60,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
-import com.material.reminder.data.RemindMeRepository
 import com.material.reminder.data.RepeatPreset
+import com.material.reminder.data.parseTags
+import com.material.reminder.data.tagList
+import com.material.reminder.data.tagsToColumn
 import com.material.reminder.domain.NextTrigger
+import com.material.reminder.ui.AppSwitch
 import com.material.reminder.ui.ExpressiveMenu
 import com.material.reminder.ui.ExpressiveMenuDivider
 import com.material.reminder.ui.ExpressiveMenuItem
@@ -95,6 +109,9 @@ fun ReminderEditor(
     original: Reminder?,
     presetListId: Long?,
     lists: List<ReminderList>,
+    /** Tags already used by live reminders (tombstones excluded), alphabetical —
+     *  the quick-add chips under the Tags field. Empty = no chips. */
+    knownTags: List<String>,
     onDismiss: () -> Unit,
     onSave: (Reminder) -> Unit,
     onCreateList: (name: String, colorIndex: Int, onCreated: (Long) -> Unit) -> Unit,
@@ -108,6 +125,13 @@ fun ReminderEditor(
 
     var title by rememberSaveable { mutableStateOf(original?.title ?: "") }
     var notes by rememberSaveable { mutableStateOf(original?.notes ?: "") }
+    var url by rememberSaveable { mutableStateOf(original?.url ?: "") }
+    var location by rememberSaveable { mutableStateOf(original?.location ?: "") }
+    /** Tag text as typed; normalized into the column on save. Display form seeds
+     *  from the row: "#a #b". */
+    var tagsRaw by rememberSaveable {
+        mutableStateOf(original?.tagList()?.joinToString(" ") { "#$it" } ?: "")
+    }
     var urgent by rememberSaveable { mutableStateOf(original?.urgent ?: false) }
     // "Event": saving with this on mirrors the reminder into the device calendar —
     // event title = reminder title, event description = reminder notes. Flipping it
@@ -248,15 +272,14 @@ fun ReminderEditor(
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-            Spacer(Modifier.weight(1f))
-            Text(
-                if (original == null) "New" else "Edit",
-                style = MaterialTheme.typography.titleLarge,
-            )
-            Spacer(Modifier.weight(1f))
-            Button(
+        // The title is centered against the WHOLE bar: Cancel and Save have
+        // different widths, so the old spacer-sandwich parked "New"/"Edit"
+        // visibly off-center. A Box overlay centers it exactly.
+        Box {
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                Spacer(Modifier.weight(1f))
+                Button(
                 onClick = {
                     val zoneForSave = storedZone.id
                     // A picked time that has already passed would create a ghost
@@ -285,6 +308,9 @@ fun ReminderEditor(
                         (original ?: Reminder(title = "", listId = 0, localTime = 0, zoneId = "")).copy(
                             title = title.trim(),
                             notes = notes.trim(),
+                            url = url.trim(),
+                            location = location.trim(),
+                            tags = tagsToColumn(parseTags(tagsRaw)),
                             listId = listId,
                             localTime = if (hasSchedule || repeat != RepeatPreset.NONE)
                                 LocalDateTime.of(saveDate, time).toInstant(ZoneOffset.UTC).toEpochMilli()
@@ -304,63 +330,143 @@ fun ReminderEditor(
                 },
                 enabled = title.isNotBlank() && listId != 0L && scheduleConflict == null,
             ) { Text("Save") }
+            }
+            Text(
+                if (original == null) "New reminder" else "Edit reminder",
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
-        OutlinedTextField(
-            value = title,
-            onValueChange = { title = it },
-            label = { Text("Reminder") },
-            singleLine = true,
+        // Settings-row look: one M3 segmented group — surfaceContainerHigh cards at
+        // SegmentedGap spacing (near-touching slit), rounded only at the outer edges
+        // of the group — the exact treatment the SettingsScreen cards use.
+        val fieldColors = segmentFieldColors()
+        // Half-gap group: the outer column spaces its children by 12.dp, but the
+        // chip row and switch pills want a 6.dp rhythm against the field group.
+        // Group the three in a zero-spaced column and pad the last two positively
+        // — the padding modifier rejects negative values (it crashed the sheet).
+        Column(
             modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
-            value = notes,
-            onValueChange = { notes = it },
-            label = { Text("Notes (optional)") },
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+        Column(
             modifier = Modifier.fillMaxWidth(),
-        )
-        // Urgent and Event sit side by side; the Urgent explainer line was dropped so
-        // both switches fit on one row. Urgent: alarm-style firing + persistent live
-        // notification after dismiss (see Notifier) — works for one-shots and repeats
-        // alike. Event: mirrors the reminder into the device calendar (event title =
-        // reminder title, description = reminder notes); it needs a schedule to anchor
-        // on, so it stays disabled while date, time and repeat are all unset.
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+        ) {
+            TextField(
+                value = title,
+                onValueChange = { title = it },
+                label = { Text("Reminder") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+                shape = ListItemDefaults.segmentedShapes(0, FIELD_COUNT).shape,
+                colors = fieldColors,
+            )
+            TextField(
+                value = notes,
+                onValueChange = { notes = it },
+                label = { Text("Notes (optional)") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = ListItemDefaults.segmentedShapes(1, FIELD_COUNT).shape,
+                colors = fieldColors,
+            )
+            TextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("URL") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+                shape = ListItemDefaults.segmentedShapes(2, FIELD_COUNT).shape,
+                colors = fieldColors,
+            )
+            TextField(
+                value = location,
+                onValueChange = { location = it },
+                label = { Text("Location") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+                shape = ListItemDefaults.segmentedShapes(3, FIELD_COUNT).shape,
+                colors = fieldColors,
+            )
+            TextField(
+                value = tagsRaw,
+                onValueChange = { tagsRaw = it },
+                label = { Text("Tags (#work #home)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, imeAction = ImeAction.Next),
+                modifier = Modifier.fillMaxWidth(),
+                shape = ListItemDefaults.segmentedShapes(4, FIELD_COUNT).shape,
+                colors = fieldColors,
+            )
+        }
+        // Quick-add chips for tags already in use elsewhere — the same sideways
+        // FilterChip bar as in search mode. Tapping one appends it to the tag text,
+        // and it drops out of the row (a tag already on this reminder is not offered
+        // again). Removing stays a text edit; the chips only ever add.
+        val usedTags = parseTags(tagsRaw).mapTo(mutableSetOf()) { it.lowercase() }
+        val tagSuggestions = knownTags.filterNot { it.lowercase() in usedTags }
+        if (tagSuggestions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    // Half of the outer column's 12.dp sibling gap, per the
+                    // tighter rhythm requested for the tags row.
+                    .padding(top = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                tagSuggestions.forEach { tag ->
+                    FilterChip(
+                        selected = false,
+                        onClick = {
+                            tagsRaw = if (tagsRaw.isBlank()) "#$tag" else "${tagsRaw.trimEnd()} #$tag"
+                        },
+                        shape = RoundedCornerShape(50),
+                        label = { Text("#$tag", maxLines = 1) },
+                    )
+                }
+            }
+        }
+        // Urgent and Event sit side by side, each in its own pill (same fill and
+        // shape as the Date/Time buttons below); tapping anywhere on the pill
+        // toggles. Urgent: alarm-style firing + persistent live notification after
+        // dismiss (see Notifier) — works for one-shots and repeats alike. Event:
+        // mirrors the reminder into the device calendar (event title = reminder
+        // title, description = reminder notes); it needs a schedule to anchor on,
+        // so it stays disabled while date, time and repeat are all unset.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                // Same half-gap as above the chip row, so the space below the
+                // chips mirrors the space above them.
+                .padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.weight(1.3f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Urgent", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                Switch(
-                    checked = urgent,
-                    onCheckedChange = { on ->
-                        if (on && !dialogPrefs.getBoolean(KEY_URGENT_SEEN, false)) showUrgentInfo = true
-                        else urgent = on
-                    },
-                )
-            }
-            Row(
+            SwitchPill(
+                label = "Urgent",
+                checked = urgent,
                 modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Event", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                Switch(
-                    checked = asEvent,
-                    onCheckedChange = { on ->
-                        if (on && !dialogPrefs.getBoolean(KEY_EVENT_SEEN, false)) showEventInfo = true
-                        else toggleEvent(on)
-                    },
-                    enabled = hasSchedule || repeat != RepeatPreset.NONE,
-                )
-            }
+                onCheckedChange = { on ->
+                    if (on && !dialogPrefs.getBoolean(KEY_URGENT_SEEN, false)) showUrgentInfo = true
+                    else urgent = on
+                },
+            )
+            SwitchPill(
+                label = "Event",
+                checked = asEvent,
+                modifier = Modifier.weight(1f),
+                enabled = hasSchedule || repeat != RepeatPreset.NONE,
+                onCheckedChange = { on ->
+                    if (on && !dialogPrefs.getBoolean(KEY_EVENT_SEEN, false)) showEventInfo = true
+                    else toggleEvent(on)
+                },
+            )
+        }
         }
 
         FullWidthPill(
@@ -368,9 +474,9 @@ fun ReminderEditor(
             // With only a time picked the schedule math falls back to today anyway —
             // show that date instead of a misleading "Not set".
             epochDay?.let {
-                LocalDate.ofEpochDay(it).format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+                LocalDate.ofEpochDay(it).format(DATE_PILL)
             } ?: if (minuteOfDay != null) {
-                date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+                date.format(DATE_PILL)
             } else "Not set",
         ) { showDatePicker = true }
         FullWidthPill(
@@ -475,7 +581,7 @@ fun ReminderEditor(
             FullWidthPill(
                 "Ends",
                 endEpochDay?.let {
-                    LocalDate.ofEpochDay(it).format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault()))
+                    LocalDate.ofEpochDay(it).format(DATE_PILL)
                 } ?: "Never",
             ) { showEndPicker = true }
         }
@@ -722,3 +828,59 @@ private fun FullWidthPill(label: String, value: String, expanded: Boolean = fals
         )
     }
 }
+
+/** Field palette shared by the editor's segmented group: the settings-card fill
+ *  (surfaceContainerHigh) and a transparent indicator instead of the underline. */
+@Composable
+private fun segmentFieldColors(): TextFieldColors = TextFieldDefaults.colors(
+    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+    disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.4f),
+    focusedIndicatorColor = Color.Transparent,
+    unfocusedIndicatorColor = Color.Transparent,
+    disabledIndicatorColor = Color.Transparent,
+    cursorColor = MaterialTheme.colorScheme.primary,
+)
+
+/** One 56dp switch pill — same fill, shape and label treatment as [FullWidthPill],
+ *  but the control is a switch; the whole pill is the tap target. */
+@Composable
+private fun SwitchPill(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    Surface(
+        onClick = { if (enabled) onCheckedChange(!checked) },
+        enabled = enabled,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        shape = ButtonDefaults.shape,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 24.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+            )
+            AppSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
+        }
+    }
+}
+
+/** Size of the editor's segmented field group (Reminder, Notes, URL, Location, Tags). */
+private const val FIELD_COUNT = 5
+
+/** Date/Ends pill label: "Sat, Dec 19". */
+private val DATE_PILL: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())

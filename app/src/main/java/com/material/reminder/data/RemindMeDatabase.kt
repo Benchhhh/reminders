@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Reminder::class, ReminderList::class], version = 13, exportSchema = true)
+@Database(entities = [Reminder::class, ReminderList::class], version = 15, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class RemindMeDatabase : RoomDatabase() {
 
@@ -183,6 +183,24 @@ abstract class RemindMeDatabase : RoomDatabase() {
             }
         }
 
+        /** v14: URL and Location fields on the editor. Existing rows get empty
+         *  strings — no event is retro-annotated. Internal so a test runs the exact
+         *  object the production builder installs. */
+        internal val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN url TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE reminders ADD COLUMN location TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** v15: user tags. Existing rows have none. Internal so a test runs the
+         *  exact object the production builder installs. */
+        internal val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE reminders ADD COLUMN tags TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var instance: RemindMeDatabase? = null
 
@@ -198,7 +216,7 @@ abstract class RemindMeDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13,
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
                     )
                     .build()
                     .also { instance = it }

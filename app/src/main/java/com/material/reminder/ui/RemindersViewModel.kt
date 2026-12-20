@@ -3,11 +3,14 @@ package com.material.reminder.ui
 import android.content.SharedPreferences
 import android.util.Log
 import com.material.reminder.data.AutoDeleteWindow
+import com.material.reminder.data.AutoClearDeletedWindow
+import com.material.reminder.data.ClearScope
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.material.reminder.data.RemindMeRepository
 import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
+import com.material.reminder.data.tagList
 import com.material.reminder.ui.settings.AccessibilityPrefs
 import com.material.reminder.ui.settings.BarStyle
 import com.material.reminder.ui.settings.HomeView
@@ -55,6 +58,22 @@ class RemindersViewModel(
         /** Same one-shot cascade machinery for the Deleted section. */
         val deletedCascade: MutableSet<Long> = mutableSetOf(),
         val deletedOpenedAtMs: Long? = null,
+        /** Every tag across the three feeds, alphabetical (first spelling wins).
+         *  Powers the search chip bar; empty = no tags exist anywhere. */
+        val allTags: List<String> = emptyList(),
+        /** Tags of LIVE reminders only (upcoming + completed, tombstones excluded),
+         *  alphabetical. Powers the editor's quick-add chip row: a tag that survives
+         *  only on a deleted row is no longer offered, matching "no reminder uses
+         *  it" from the user's point of view. */
+        val liveTags: List<String> = emptyList(),
+        /** Selected chip filters (lower-cased); only meaningful while query is non-blank. */
+        val selectedTags: Set<String> = emptySet(),
+        /** Completed/Deleted rows matching the search — the pills appear in search
+         *  mode only when one of these is non-empty. */
+        val completedMatches: List<Reminder> = emptyList(),
+        val deletedMatches: List<Reminder> = emptyList(),
+        /** Total search hits across Upcoming + Completed + Deleted (mirrors excluded). */
+        val searchCount: Int = 0,
     )
 
     private data class Motion(
@@ -67,6 +86,8 @@ class RemindersViewModel(
         val query: String = "",
         val showCompleted: Boolean = false,
         val showDeleted: Boolean = false,
+        /** Tag chips selected in search mode; lower-cased keys. */
+        val tags: Set<String> = emptySet(),
     )
 
     private val filters = MutableStateFlow(Filters())
@@ -153,6 +174,28 @@ class RemindersViewModel(
         }
     }
 
+    /** Auto-clear window for the Deleted list; stored by enum name, falls back to OFF. */
+    private val autoClearDeletedFlow = MutableStateFlow(
+        AutoClearDeletedWindow.fromName(prefs.getString(AutoClearDeletedWindow.PREF_KEY, null)),
+    )
+    val autoClearDeleted: StateFlow<AutoClearDeletedWindow> = autoClearDeletedFlow
+
+    fun setAutoClearDeleted(window: AutoClearDeletedWindow) {
+        prefs.edit().putString(AutoClearDeletedWindow.PREF_KEY, window.name).apply()
+        autoClearDeletedFlow.value = window
+        if (window.days > 0) {
+            // Same immediate-sweep behavior as setAutoDelete.
+            viewModelScope.launch {
+                repo.pruneExpiredDeleted(window.cutoffMs(System.currentTimeMillis()))
+            }
+        }
+    }
+
+    /** Manual "Clear lists" action (Settings → General): Completed / Deleted / Both. */
+    fun clearLists(scope: ClearScope) {
+        guard("clearLists") { repo.clearLists(scope) }
+    }
+
     /**
      * Filtering is client-side on purpose: family-sized datasets, zero query plumbing.
      * Per-group scoping became navigation (the detail screen filters by its own id), so
@@ -166,12 +209,38 @@ class RemindersViewModel(
         filters,
         motion,
     ) { upcoming, sections, lists, f, mo ->
+        // Search match: query over title/notes/tags, ANDed with the selected tag chips.
+        // Chips only exist while a query is typed, so an empty query never filters by tag.
+        fun matches(r: Reminder): Boolean {
+            if (f.query.isBlank()) return true
+            val q = f.query
+            val tags = r.tagList()
+            val qOk = r.title.contains(q, ignoreCase = true) ||
+                r.notes.contains(q, ignoreCase = true) ||
+                tags.any { it.contains(q, ignoreCase = true) }
+            val tOk = f.tags.isEmpty() || f.tags.all { t -> tags.any { it.equals(t, ignoreCase = true) } }
+            return qOk && tOk
+        }
+        val done = sections.first
+        val gone = sections.second
+        val upcomingMatches = upcoming.filter { it.mirrorOf == null && matches(it) }
+        val completedMatches = done.filter(::matches)
+        val deletedMatches = gone.filter(::matches)
+        // Two views of the tag inventory: every feed (search chips) and live-only
+        // (editor suggestions). Tags are not a table of their own — they live inside
+        // row text, so one disappears from both the moment no feeding row holds it.
+        val liveSpellings = LinkedHashMap<String, String>()
+        val goneSpellings = LinkedHashMap<String, String>()
+        for (r in upcoming + done) {
+            for (t in r.tagList()) liveSpellings.putIfAbsent(t.lowercase(), t)
+        }
+        for (r in gone) {
+            for (t in r.tagList()) goneSpellings.putIfAbsent(t.lowercase(), t)
+        }
+        val allTags = (liveSpellings + goneSpellings).entries.sortedBy { it.key }.map { it.value }
+        val liveTags = liveSpellings.entries.sortedBy { it.key }.map { it.value }
         UiState(
-            upcoming = upcoming.filter { r ->
-                f.query.isBlank() ||
-                    r.title.contains(f.query, ignoreCase = true) ||
-                    r.notes.contains(f.query, ignoreCase = true)
-            },
+            upcoming = upcoming.filter { matches(it) },
             completed = sections.first,
             deleted = sections.second,
             lists = lists,
@@ -185,6 +254,12 @@ class RemindersViewModel(
             completedOpenedAtMs = this@RemindersViewModel.completedOpenedAtMs,
             deletedCascade = this@RemindersViewModel.deletedCascade,
             deletedOpenedAtMs = this@RemindersViewModel.deletedOpenedAtMs,
+            allTags = allTags,
+            liveTags = liveTags,
+            selectedTags = f.tags,
+            completedMatches = completedMatches,
+            deletedMatches = deletedMatches,
+            searchCount = upcomingMatches.size + completedMatches.size + deletedMatches.size,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UiState())
 
@@ -192,7 +267,17 @@ class RemindersViewModel(
         viewModelScope.launch { repo.ensureDefaultList(); repo.healScheduledHost() }
     }
 
-    fun setQuery(value: String) = filters.update { it.copy(query = value) }
+    fun setQuery(value: String) = filters.update {
+        // Tag chips live inside search mode; leaving search drops the selection.
+        if (value.isBlank()) it.copy(query = value, tags = emptySet())
+        else it.copy(query = value)
+    }
+
+    /** Toggle one search chip filter (case-insensitive key; display spelling is the tag's). */
+    fun toggleTag(tag: String) = filters.update { f ->
+        val key = tag.lowercase()
+        f.copy(tags = if (key in f.tags) f.tags - key else f.tags + key)
+    }
     fun toggleCompleted() = filters.update { f ->
         // Opening restarts the one-shot cascade; the timestamp lets rows that
         // first compose afterwards (scrolled into view) settle instead of replay.

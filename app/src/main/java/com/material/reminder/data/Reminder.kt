@@ -7,6 +7,21 @@ import androidx.room.PrimaryKey
 /** Repeat presets supported by v1. Deliberately small — full RRULE support is out of scope. */
 enum class RepeatPreset { NONE, DAILY, WEEKDAYS, WEEKENDS, WEEKLY, MONTHLY, YEARLY, CUSTOM }
 
+/**
+ * Free-form tag text ("#work home, #errands") → normalized tag list: '#' and any
+ * whitespace/comma/semicolon act as separators, blanks drop, duplicates (case-insensitive)
+ * collapse to the first spelling, each tag caps at 32 chars. Order is the user's.
+ */
+fun parseTags(raw: String): List<String> =
+    raw.split('#', ',', ';', ' ', '\t', '\n', '\r')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+        .map { it.take(32) }
+
+/** Storage form of a tag list for the tags column (comma-joined, no '#'). */
+fun tagsToColumn(tags: List<String>): String = tags.joinToString(",")
+
 @Entity(
     tableName = "reminders",
     indices = [
@@ -69,8 +84,22 @@ data class Reminder(
      *  request channel (-1 = "create one on save"); the row itself only ever stores
      *  NULL or a real event id. */
     val calendarEventId: Long? = null,
+    /** Free-text URL shown under Notes in the editor; mirrored to the calendar event
+     *  as the ExtendedProperties "website" property when the reminder is an event
+     *  (CalendarContract has no URL column on Events). */
+    val url: String = "",
+    /** Free-text place shown under Notes; mirrored to the event's location
+     *  (Events.EVENT_LOCATION) when the reminder is an event. */
+    val location: String = "",
     /** Soft-delete tombstone: when set the row sits in the Deleted section instead of
      *  its list, keeping its done flag — restoring puts it back exactly where it was.
      *  NULL for live rows. (v13 revival of the v10-era Deleted section.) */
     val deletedAt: Long? = null,
+    /** User tags, normalized and comma-joined WITHOUT '#' (see [parseTags]).
+     *  Shown on the row as "#a #b"; the search chip bar offers every tag in the feed. */
+    val tags: String = "",
 )
+
+/** The row's tags, ready for display/search (storage form → list). */
+fun Reminder.tagList(): List<String> =
+    if (tags.isEmpty()) emptyList() else tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }

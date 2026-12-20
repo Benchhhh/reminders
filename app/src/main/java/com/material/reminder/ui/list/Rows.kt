@@ -28,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +45,7 @@ import com.material.reminder.R
 import com.material.reminder.data.Reminder
 import com.material.reminder.data.ReminderList
 import com.material.reminder.data.RepeatPreset
+import com.material.reminder.data.tagList
 import com.material.reminder.domain.NextTrigger
 import com.material.reminder.ui.ListDot
 import com.material.reminder.ui.RoundCheckbox
@@ -275,6 +275,8 @@ fun ReminderRow(
                     { Text(label, style = MaterialTheme.typography.labelSmall) }
                 },
             supportingContent = {
+                // Tags trail the schedule text in the user's format: "#a #b", no commas.
+                val tags = reminder.tagList()
                 Text(
                     text = when {
                         deleted -> {
@@ -302,13 +304,13 @@ fun ReminderRow(
                             // Missed while away: show the date it was actually set for.
                             NextTrigger.wallClock(reminder)
                                 .toLocalDate()
-                                .format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())) +
+                                .format(DATED) +
                                 " • Overdue"
                         at == null -> "No scheduled time"
                         overdue -> "Overdue · ${relWithWeekday(at, now)}"
                         else -> relWithWeekday(at, now) +
                             repeatSuffix(reminder.repeat, reminder.repeatAnchor)
-                    },
+                    } + if (tags.isEmpty()) "" else " " + tags.joinToString(" ") { "#$it" },
                     color = if (overdue || deadOneShot) MaterialTheme.colorScheme.error else Color.Unspecified,
                 )
             },

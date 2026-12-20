@@ -143,6 +143,8 @@ class RemindMeRepository(
                     start,
                     start + EVENT_LENGTH_MS,
                     rruleFor(finalRow),
+                    finalRow.location,
+                    finalRow.url,
                 )
             } else {
                 null
@@ -304,6 +306,54 @@ class RemindMeRepository(
         mirrorLock.withLock { pruneScheduled() }
         refreshWidget()
         expired.size
+    }
+
+    /**
+     * Auto-clear sweep for the Deleted section: hard-removes each tombstone whose
+     * [Reminder.deletedAt] stamp has passed [cutoff] — the cutoff an
+     * [AutoClearDeletedWindow] computes for "now". Same full cleanup as [delete];
+     * tombstones are already disarmed and calendar-detached from [softDelete], the
+     * per-row calls here stay defensive. Returns the number purged.
+     */
+    suspend fun pruneExpiredDeleted(cutoff: Long): Int = io {
+        val expired = reminders.expiredDeleted(cutoff)
+        if (expired.isEmpty()) return@io 0
+        expired.forEach { r ->
+            disarm(r.id)
+            r.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
+            reminders.delete(r)
+            reminders.deleteMirrorsOf(r.id)
+        }
+        mirrorLock.withLock { pruneScheduled() }
+        refreshWidget()
+        expired.size
+    }
+
+    /**
+     * Manual "Clear lists" action (Settings → General): empties the Completed list,
+     * the Deleted list, or [ClearScope.BOTH] — every row in the chosen section(s)
+     * goes, no age condition, same per-row cleanup as the auto sweeps. This is the
+     * only user-facing path that hard-deletes tombstones without waiting for
+     * [AutoClearDeletedWindow]. Returns the number removed.
+     */
+    suspend fun clearLists(scope: ClearScope): Int = io {
+        val doomed = reminders.all().filter { r ->
+            when (scope) {
+                ClearScope.COMPLETED -> r.done && r.deletedAt == null
+                ClearScope.DELETED -> r.deletedAt != null
+                ClearScope.BOTH -> r.done || r.deletedAt != null
+            }
+        }
+        if (doomed.isEmpty()) return@io 0
+        doomed.forEach { r ->
+            disarm(r.id)
+            r.calendarEventId?.takeIf { cid -> cid > 0L }?.let { cid -> calendarEvents.delete(cid) }
+            reminders.delete(r)
+            reminders.deleteMirrorsOf(r.id)
+        }
+        mirrorLock.withLock { pruneScheduled() }
+        refreshWidget()
+        doomed.size
     }
 
     suspend fun snooze(id: Long) = io {
