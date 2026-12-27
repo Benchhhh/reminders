@@ -15,6 +15,12 @@ interface ReminderListDao {
     @Query("SELECT * FROM lists ORDER BY pinned DESC, position ASC, id ASC")
     suspend fun all(): List<ReminderList>
 
+    @Query("SELECT name FROM lists WHERE id = :id")
+    suspend fun name(id: Long): String?
+
+    @Query("SELECT colorIndex FROM lists WHERE id = :id")
+    suspend fun colorIndex(id: Long): Int?
+
     @Insert
     suspend fun insert(list: ReminderList): Long
 

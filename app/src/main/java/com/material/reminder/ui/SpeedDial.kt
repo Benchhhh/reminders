@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.material.reminder.ui.list.AddSegment
 import kotlin.math.roundToInt
 
 /**
@@ -63,12 +64,21 @@ fun SpeedDialFab(
     /** False in inline mode: keeps the 96 dp button SLOT (menu geometry unchanged)
      *  but paints nothing — the bar's + segment is the visible control. */
     buttonVisible: Boolean = true,
+    /** Wide (tablet/desktop) layouts: the visible button is the compact 48 dp
+     *  circle — same size, tonal pair, morph and press as the list pages' inline
+     *  add segment — instead of the 96 dp large FAB. The ±16 dp phone offsets would
+     *  push the small button flush to the screen edge, so compact keeps the
+     *  scaffold's own 16 dp inset. */
+    compactButton: Boolean = false,
 ) {
     val open = expanded
     FloatingActionButtonMenu(
         expanded = open,
         horizontalAlignment = if (leftHanded) Alignment.Start else Alignment.End,
-        modifier = Modifier.offset(x = if (leftHanded) (-16).dp else 16.dp, y = 16.dp),
+        modifier = Modifier.offset(
+            x = if (compactButton) 0.dp else if (leftHanded) (-16).dp else 16.dp,
+            y = 16.dp,
+        ),
         button = {
             if (!buttonVisible) {
                 // Empty, click-through slot: the menu stacks buttonHeight + 16 dp above
@@ -77,6 +87,15 @@ fun SpeedDialFab(
                 // a further third of that gap down, snug above the bar. Width stays
                 // 96 dp: the end-alignment calibration rides on it.
                 Spacer(Modifier.size(width = 96.dp, height = 46.dp))
+            } else if (compactButton) {
+                // The compact dial trigger IS the inline segment: Add↔Close glyph,
+                // 90° rotation, 0.96 press — identical character to the list pages'
+                // add button (AddSegment), just driving the same speed dial.
+                AddSegment(
+                    open = open,
+                    onClick = { onExpandedChange(!open) },
+                    modifier = Modifier.size(48.dp),
+                )
             } else {
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()

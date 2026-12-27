@@ -1,9 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- configure launches WidgetConfigActivity both at placement (with a fresh widget id)
+     and from the launcher long-press popup "Settings" entry (with the existing id).
+     It must be declared HERE on the provider, not on the manifest receiver. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/widget_description"
+    android:configure="com.material.reminder.widget.WidgetConfigActivity"
     android:initialLayout="@layout/widget_placeholder"
-    android:minWidth="180dp"
+    android:maxResizeHeight="400dp"
+    android:maxResizeWidth="400dp"
     android:minHeight="110dp"
-    android:resizeMode="vertical"
+    android:minResizeHeight="110dp"
+    android:minResizeWidth="110dp"
+    android:minWidth="110dp"
+    android:previewLayout="@layout/widget_preview"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="2"
     android:updatePeriodMillis="0"
-    android:widgetCategory="home_screen" />
+    android:widgetCategory="home_screen"
+    android:widgetFeatures="reconfigurable" />

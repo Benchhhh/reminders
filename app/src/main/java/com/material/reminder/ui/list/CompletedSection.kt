@@ -23,8 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.material.reminder.data.Reminder
+import com.material.reminder.ui.RowCheckState
 import com.material.reminder.ui.RemindersViewModel
 import kotlin.math.min
+
+/** The one move gesture of the v16 sections: [toDeleted] true is the Completed
+ *  row's tick (down to Deleted), false is a Completed-origin tombstone's uncheck
+ *  (back up to Completed). A named type so call sites may use `toDeleted = …`. */
+typealias OnMove = (reminder: Reminder, toDeleted: Boolean) -> Unit
 
 /**
  * The collapsed Completed and Deleted sections and their rows: ONE button group —
@@ -40,12 +46,17 @@ fun LazyListScope.completedSection(
     state: RemindersViewModel.UiState,
     listNameFor: (Reminder) -> String,
     onToggleCompleted: () -> Unit,
-    onUncheck: (Long) -> Unit,
     onEdit: (Reminder) -> Unit,
     onDelete: (Long) -> Unit,
     deleted: List<Reminder> = emptyList(),
     onToggleDeleted: () -> Unit = {},
     onUndelete: (Long) -> Unit = {},
+    /** Tapping a Completed row's checkbox (or its trailing archive box) moves the
+     *  row to Deleted instead of unchecking it — the v16 tombstone tick. Uncheck on
+     *  a Completed-origin tombstone is the mirror: back up to Completed, snack offered.
+     *  Named type: Kotlin forbids named arguments on unnamed function-type parameters,
+     *  and the call sites read best as onMove(r, toDeleted = …). */
+    onMove: OnMove,
 ) {
     if (completed.isEmpty() && deleted.isEmpty()) return
     item {
@@ -120,8 +131,10 @@ fun LazyListScope.completedSection(
                 // Only rows composed while the cascade runs fly out; one scrolled
                 // into view later renders settled (a fresh-completing row skips this).
                 cascadeFreshMs = if (r.id in state.justCompleted) null else state.completedOpenedAtMs,
+                // The tick means "move to Deleted": filled-square check, archive box.
+                checkState = RowCheckState.MoveToDeleted,
                 onComplete = {},
-                onUncheck = { onUncheck(r.id) },
+                onUncheck = { onMove(r, true) },
                 onEdit = { onEdit(r) },
                 onDelete = { onDelete(r.id) },
             )
@@ -144,9 +157,21 @@ fun LazyListScope.completedSection(
                 cascadeOnce = state.deletedCascade,
                 cascadeFreshMs = state.deletedOpenedAtMs,
                 deleted = true,
+                // A tombstone whose series was checked off shows the filled-square
+                // check; the restore tap un-deletes it either way.
+                checkState = if (r.done) RowCheckState.MoveToDeleted else RowCheckState.Complete,
                 onComplete = {},
                 // "Unmark as complete" is the restore gesture on a tombstone.
-                onUncheck = { onUndelete(r.id) },
+                // A tombstone that came from Completed (its stamp equals completedAt)
+                // moves back up with the move-back snack; any other deletes through
+                // the ordinary undelete path.
+                onUncheck = {
+                    if (r.deletedAt != null && r.deletedAt == r.completedAt) {
+                        onMove(r, false)
+                    } else {
+                        onUndelete(r.id)
+                    }
+                },
                 onEdit = {},
                 onDelete = {},
                 onUndelete = { onUndelete(r.id) },

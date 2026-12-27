@@ -59,6 +59,8 @@ fun ListDetailScreen(
     onToggleCompleted: () -> Unit,
     onToggleDeleted: () -> Unit = {},
     onUndelete: (Long) -> Unit = {},
+    /** The single move gesture: toDeleted picks down (tick) or up (uncheck). */
+    onMove: (Reminder, Boolean) -> Unit,
 ) {
     val upcoming = state.upcoming.filter { it.listId == list.id }
     val completed = state.completed.filter { it.listId == list.id }
@@ -177,9 +179,9 @@ fun ListDetailScreen(
                 onToggleDeleted = onToggleDeleted,
                 onUndelete = onUndelete,
                 deleted = deleted,
-                onUncheck = onUncheck,
                 onEdit = onEdit,
                 onDelete = onDelete,
+                onMove = onMove,
             )
         }
     }

@@ -5,11 +5,8 @@ import androidx.room.withTransaction
 import com.material.reminder.domain.NextTrigger
 import com.material.reminder.notifications.Notifier
 import com.material.reminder.notifications.ReminderScheduler
-import com.material.reminder.widget.ReminderWidget
-import kotlinx.coroutines.CoroutineScope
+import com.material.reminder.widget.WidgetRefresh
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -48,6 +45,19 @@ class RemindMeRepository(
     fun observeDeleted(limit: Int = 100) = reminders.observeDeleted(limit)
     fun observeLists() = lists.observeAll()
     suspend fun upcomingSnapshot(limit: Int) = reminders.upcoming(limit)
+
+    /** Whole-collection snapshots for the configurable home-screen widget. */
+    suspend fun activeAllSnapshot(): List<Reminder> = reminders.activeAll()
+    suspend fun activeInListSnapshot(listId: Long): List<Reminder> = reminders.activeInList(listId)
+    suspend fun listNameSnapshot(listId: Long): String? = lists.name(listId)
+    suspend fun reminderSnapshot(id: Long): Reminder? = reminders.byId(id)
+
+    /** Badge accent for widget composition (mirrors [listNameSnapshot]'s single-row read). */
+    suspend fun listColorIndexSnapshot(listId: Long): Int? = lists.colorIndex(listId)
+
+    /** Observed widget sources: a running session recomposes when these emit (WidgetData.observe). */
+    fun observeActiveAll() = reminders.observeActiveAll()
+    fun observeActiveInList(listId: Long) = reminders.observeActiveInList(listId)
 
     // endregion
 
@@ -175,11 +185,12 @@ class RemindMeRepository(
         if (r.mirrorOf != null) {
             // Completing a "Scheduled" preview completes the schedule it belongs to;
             // the preview is never consumed and the Scheduled group never empties out.
-            r = reminders.byId(r.mirrorOf ?: return@io) ?: return@io
+            r = reminders.byId(r.mirrorOf) ?: return@io
         }
         if (r.repeat != RepeatPreset.NONE) {
             val group = r.groupId ?: r.id
             val occurredAt = r.nextTriggerAt ?: System.currentTimeMillis()
+            val now = System.currentTimeMillis()
             var child: Reminder? = null
             db.withTransaction {
                 if (r.groupId == null) reminders.setGroupId(r.id, r.id)
@@ -189,7 +200,10 @@ class RemindMeRepository(
                         nextTriggerAt = occurredAt,
                         snoozedUntil = null,
                         groupId = group,
-                        completedAt = System.currentTimeMillis(),
+                        completedAt = now,
+                        // A tick is a tombstone for the Completed list: every row in
+                        // Completed may be undone back into the list it came from.
+                        deletedAt = now,
                     ),
                 )
                 reminders.deleteMirrorsOf(r.id)
@@ -229,7 +243,8 @@ class RemindMeRepository(
         // arming query filters done = 0, so the stale value can never fire; it lets the
         // Completed section keep showing what the reminder was scheduled for (matches
         // the repeat branch above, which pins nextTriggerAt = occurredAt).
-        reminders.update(r.copy(done = true, snoozedUntil = null, completedAt = System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        reminders.update(r.copy(done = true, snoozedUntil = null, completedAt = now, deletedAt = now))
         disarm(r.id)
         mirrorLock.withLock {
             reminders.deleteMirrorsOf(r.id)
@@ -250,13 +265,16 @@ class RemindMeRepository(
         val r = reminders.byId(id) ?: return@io
         if (!r.done) return@io // only completed rows can re-enter; guards double races
         if (r.mirrorOf != null) return@io // previews are never completed; nothing to restore
+        // Completed rows carry deletedAt from the tick on (see complete()); leaving it
+        // in place would pin the row in Deleted forever.
+        val unTicked = r.copy(done = false, deletedAt = null)
         if (r.repeat != RepeatPreset.NONE) {
             val group = r.groupId ?: r.id
             // The completed row kept its instance date; that IS its position in the
             // group's timeline. (Pre-group rows may have lost it — fall back to the
             // wall-clock projection, exactly like the old behavior.)
             val due = r.nextTriggerAt ?: NextTrigger.compute(r, ZonedDateTime.now())
-            val stored = r.copy(done = false, nextTriggerAt = due, snoozedUntil = null, groupId = group, completedAt = null)
+            val stored = unTicked.copy(nextTriggerAt = due, snoozedUntil = null, groupId = group, completedAt = null)
             // Sibling surgery + reactivation in ONE transaction: a crash midway
             // must never leave the repeat group with zero live instances
             // (same hazard complete() guards).
@@ -279,7 +297,7 @@ class RemindMeRepository(
             return@io
         }
         val next = NextTrigger.compute(r, ZonedDateTime.now())
-        val stored = r.copy(done = false, nextTriggerAt = next, snoozedUntil = null, completedAt = null)
+        val stored = unTicked.copy(nextTriggerAt = next, snoozedUntil = null, completedAt = null)
         reminders.update(stored)
         scheduler.cancel(id)
         if (next != null) scheduler.schedule(stored)
@@ -339,8 +357,11 @@ class RemindMeRepository(
     suspend fun clearLists(scope: ClearScope): Int = io {
         val doomed = reminders.all().filter { r ->
             when (scope) {
-                ClearScope.COMPLETED -> r.done && r.deletedAt == null
-                ClearScope.DELETED -> r.deletedAt != null
+                // v16 true completions carry deletedAt = completedAt; only rows with a
+                // distinct Deleted stamp (or active deletes) belong to the Deleted scope.
+                ClearScope.COMPLETED -> r.done && (r.deletedAt == null || r.deletedAt == r.completedAt)
+                ClearScope.DELETED -> r.deletedAt != null &&
+                    (!r.done || r.completedAt == null || r.deletedAt != r.completedAt)
                 ClearScope.BOTH -> r.done || r.deletedAt != null
             }
         }
@@ -770,16 +791,43 @@ class RemindMeRepository(
 
     private suspend fun <T> io(block: suspend () -> T): T = withContext(Dispatchers.IO) { block() }
 
-    private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     private fun refreshWidget() {
-        // Repainting a widget must never break a data mutation, so failures are swallowed.
-        widgetScope.launch {
-            try {
-                ReminderWidget.updateAll(context)
-            } catch (_: Exception) {
-            }
-        }
+        // Repainting a widget must never break a data mutation: the request is
+        // fire-and-forget, coalesced and logged inside WidgetRefresh.
+        WidgetRefresh.request(context)
+    }
+
+    /**
+     * Undo for [toggleDeleted]'s move-to-Deleted: the row comes straight back to
+     * Completed, so only a row the tick actually tombstoned returns. A row that
+     * already had a stamp from the Deleted section itself (undelete's own job) is
+     * left alone — it never left Completed, so there is nothing to undo.
+     */
+    suspend fun undoMoveToDeleted(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        // Only a row the tick actually moved (a Deleted stamp distinct from
+        // completedAt) comes back; a true completion (deletedAt = completedAt) stays.
+        if (!r.done || r.deletedAt == null || r.deletedAt == r.completedAt) return@io
+        reminders.update(r.copy(deletedAt = null))
+        syncMirror(id)
+        refreshWidget()
+    }
+
+    /**
+     * The Undo of the Deleted section's move-back: re-tombstone a row the user lifted
+     * out of Deleted with its checkbox. Unlike [softDelete] this is a RE-STAMP only —
+     * the row is already done, its list is unchanged, nothing to disarm or dismiss.
+     * A row the user moved again meanwhile (newer deletedAt, or restored out of
+     * Completed) is left alone: the snack was stale.
+     */
+    suspend fun redoMove(id: Long) = io {
+        val r = reminders.byId(id) ?: return@io
+        if (!r.done || r.deletedAt != null) return@io
+        // Re-stamp with a fresh tombstone time: a null completedAt (legacy row) needs
+        // no special case, and the row is back in Deleted where undo can lift it again.
+        reminders.update(r.copy(deletedAt = System.currentTimeMillis()))
+        syncMirror(id)
+        refreshWidget()
     }
 
     companion object {

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rounded square outline matching the app's RoundCheckbox; tinted at draw time. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="28"
+    android:viewportHeight="28">
+    <path
+        android:pathData="M9,2.5 L19,2.5 A6.5,6.5 0 0 1 25.5,9 L25.5,19 A6.5,6.5 0 0 1 19,25.5 L9,25.5 A6.5,6.5 0 0 1 2.5,19 L2.5,9 A6.5,6.5 0 0 1 9,2.5 Z"
+        android:strokeColor="#FF888888"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

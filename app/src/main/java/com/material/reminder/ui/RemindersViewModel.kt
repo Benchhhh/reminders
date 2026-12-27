@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -377,6 +378,100 @@ class RemindersViewModel(
 
     /** Editor entry point: resolves "Scheduled" previews to the series they mirror. */
     suspend fun editTarget(id: Long): Reminder? = repo.editTarget(id)
+
+    /** The shell composes this snack; a non-null write re-renders the host. */
+    private val _snack = MutableStateFlow<UndoSnack?>(null)
+    val snack: StateFlow<UndoSnack?> = _snack.asStateFlow()
+
+    /** Shell: the shown snack is finished (Undo ran or it expired). */
+    fun clearSnack() {
+        _snack.value = null
+    }
+
+    /** Undo for a Completed row's move-to-Deleted (see [moveCompletedToDeleted]). */
+    fun undoMoveToDeleted(id: Long) = guard("undoMoveToDeleted") { repo.undoMoveToDeleted(id) }
+
+    /**
+     * Checkbox tap on a Completed row: the row moves to Deleted, where its check —
+     * the filled square — previews the move back. Undoable for a beat; the snack
+     * lives at the shell because every surface a row can sit in composes its own
+     * Scaffold.
+     */
+    fun moveCompletedToDeleted(r: Reminder) {
+        if (motionJobs.containsKey(r.id)) return
+        motionJobs[r.id] = viewModelScope.launch {
+            try {
+                motion.update { m -> m.copy(exiting = m.exiting + r.id) }
+                delay(EXIT_MS)
+                repo.softDelete(r.id)
+                // Land in Deleted with the slide-in from the left — the same arrival
+                // an undelete plays.
+                motion.update { m -> m.copy(exiting = m.exiting - r.id, justDone = m.justDone + r.id) }
+                delay(ENTER_SETTLE_MS)
+                motion.update { m -> m.copy(justDone = m.justDone - r.id) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "moveCompletedToDeleted(${r.id}) failed", t)
+                motion.update { m -> m.copy(exiting = m.exiting - r.id) }
+            } finally {
+                motionJobs.remove(r.id)
+            }
+        }
+        // One snack at a time — the newest move wins; its Undo only returns ITS row.
+        _snack.value = UndoSnack(
+            text = "${r.title} moved to Deleted",
+            undo = { undoMoveToDeleted(r.id) },
+        )
+    }
+
+    /**
+     * Uncheck on a Completed row whose check previews a move back to the Completed
+     * list (the Deleted section): the row returns to Completed, and a snack offers
+     * the move back down. The row is already stamped, so [repo.undoMoveToDeleted]
+     * reverses exactly that one tick — no alarm, no reschedule.
+     */
+    fun uncheckFromDeleted(r: Reminder) {
+        if (motionJobs.containsKey(r.id)) return
+        motionJobs[r.id] = viewModelScope.launch {
+            try {
+                motion.update { m -> m.copy(exiting = m.exiting + r.id, justDone = m.justDone - r.id) }
+                delay(EXIT_MS)
+                repo.undoMoveToDeleted(r.id)
+                // Land in Completed with the slide-in from the left, as uncheck plays it.
+                motion.update { m -> m.copy(exiting = m.exiting - r.id, justDone = m.justDone + r.id) }
+                delay(ENTER_SETTLE_MS)
+                motion.update { m -> m.copy(justDone = m.justDone - r.id) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e(TAG, "uncheckFromDeleted(${r.id}) failed", t)
+                motion.update { m -> m.copy(exiting = m.exiting - r.id) }
+            } finally {
+                motionJobs.remove(r.id)
+            }
+        }
+        _snack.value = UndoSnack(
+            text = "${r.title} moved to Completed",
+            undo = { redoMoveToDeleted(r.id) },
+        )
+    }
+
+    /**
+     * The Undo of [uncheckFromDeleted]: back down to Deleted. A row already moved
+     * again (re-deleted from Completed, or returned to Completed a second time) is
+     * left alone — the snack is stale and would fight the newer action.
+     */
+    fun redoMoveToDeleted(id: Long) = guard("redoMoveToDeleted") {
+        // Only a row still sitting in Completed comes back down: the row must still
+        // carry completedAt (untouched by undelete) and no fresh deletedAt stamp
+        // (undelete clears it; a later move re-stamps a newer one). softDelete's own
+        // deletedAt guard is the backstop either way.
+        repo.redoMove(id)
+    }
+
+    /** One-shot undo snack the shell shows over the row surfaces. */
+    data class UndoSnack(val text: String, val undo: () -> Unit)
 
     /** Fire-and-forget writes get one shared guard: a DB failure logs instead of
      *  silently vanishing (the scope's default handler would otherwise crash). */

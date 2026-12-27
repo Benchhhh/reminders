@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -94,10 +96,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import com.material.reminder.data.ReminderList
 import com.material.reminder.ui.settings.BarStyle
 import com.material.reminder.ui.settings.HomeView
@@ -140,6 +144,8 @@ fun HomeScreen(
     /** Toggle one tag chip in the search-mode filter bar. */
     onToggleTag: (String) -> Unit,
     onUndelete: (Long) -> Unit,
+    /** The single move gesture: toDeleted picks down (tick) or up (uncheck). */
+    onMove: (Reminder, Boolean) -> Unit,
     onListRename: (id: Long, name: String, colorIndex: Int) -> Unit,
     onListDuplicate: (Long) -> Unit,
     onListPin: (ReminderList) -> Unit,
@@ -159,10 +165,26 @@ fun HomeScreen(
     homeCovered: StateFlow<Boolean>,
     /** Mirror the bottom bar: speed dial on the left, search pill on the right. */
     leftHanded: Boolean,
+    /** Wide (tablet/desktop) layout: groups live in the shell's supporting pane
+     *  (this feed skips its My Lists section); the search control — circle
+     *  beside the FAB that springs to the window's middle — is composed by
+     *  the SHELL above the pane, not in this screen. */
+    wideMode: Boolean = false,
+    /** Hoisted in the shell: the wide bar composes there (it must paint over
+     *  the pane's lower band), so its active/expand state and the field's
+     *  focus live at shell level too. Phone Home receives the same holders —
+     *  identical behavior, one code path. */
+    wideSearchActive: MutableState<Boolean>,
+    widePillExpanded: MutableState<Boolean>,
+    wideSearchFocus: FocusRequester,
+    /** Shell-held like the wide search holders: the wide "My Lists" pane runs
+     *  its own tap-away catcher over itself while the dial is open, so the
+     *  shell (which composes the pane) must own the open state. */
+    dialOpenState: MutableState<Boolean>,
 ) {
-    var searchActive by rememberSaveable { mutableStateOf(false) }
+    var searchActive by wideSearchActive
     // Hoisted from SpeedDialFab: inline mode's + segment toggles the same dial.
-    var dialOpen by rememberSaveable { mutableStateOf(false) }
+    var dialOpen by dialOpenState
     // Tapping the search bar while the dial is open closes the menu FIRST and
     // only then lets the button shrink into the pill: one recomposition that
     // flips both collapses menu and button together, which reads as the whole
@@ -183,7 +205,7 @@ fun HomeScreen(
     }
     val searching = state.query.isNotBlank()
     val motion = MaterialTheme.motionScheme
-    val searchFocus = remember { FocusRequester() }
+    val searchFocus = wideSearchFocus
     LaunchedEffect(searchActive) {
         if (searchActive) {
             // The field is composed in the same recomposition this effect runs
@@ -240,14 +262,18 @@ fun HomeScreen(
     // pill edge, not the whole exit: 90 ms is enough that the button has
     // visibly narrowed before the edge arrives, still reading as one move. Inline mode
     // needs none: the + shares the Row, so layout frees the slot cooperatively.
-    var pillExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(searchActive, inlineBar) {
-        if (!searchActive) {
+    var pillExpanded by widePillExpanded
+    LaunchedEffect(searchActive, searching, inlineBar, wideMode) {
+        if (!searchActive && !searching) {
             pillExpanded = false
-        } else if (inlineBar) {
+        } else if (inlineBar || wideMode) {
+            pillExpanded = true
+        } else if (searchActive) {
+            delay(90)
             pillExpanded = true
         } else {
-            delay(90)
+            // Results still live while the pill sits collapsed (tap-outside or IME
+            // close kept the query): no FAB pops back, so the pill holds full width.
             pillExpanded = true
         }
     }
@@ -264,13 +290,41 @@ fun HomeScreen(
     // Overlay root for the context menu: origin at (0,0) of the window, so row
     // positionInRoot values double as offsets inside it.
     val containerSize = remember { mutableStateOf(IntSize.Zero) }
+
+    // Pivot for the FAB shrink/grow around search mode. Phone: the 96 dp button's
+    // center inside the dial's 384x336 px layout box (uiautomator-measured) =
+    // (0.625, 0.571) — the default container-center pivot drifts 48 px. Wide
+    // uses the measured pivot: the dial box reports its real size and the
+    // button center sits a known half-width (24 dp compact / 48 dp large) in
+    // from the box's end+bottom edges. The corner fractions this replaced
+    // drifted the shrink toward the box corner (user m07630).
+    // Inline pairs the bar-sized circle (+ segment look); classic keeps the
+    // large square FAB even on wide (user m07669).
+    val compactFab = wideMode && inlineBar
+    val dialBoxSize = remember { mutableStateOf(IntSize.Zero) }
+    val fabDialPivot = if (wideMode) {
+        val s = dialBoxSize.value
+        if (s.width == 0 || s.height == 0) TransformOrigin(0.5f, 0.5f)
+        else with(LocalDensity.current) {
+            val inset = (if (compactFab) 24.dp else 48.dp).toPx()
+            TransformOrigin(
+                if (leftHanded) inset / s.width else 1f - inset / s.width,
+                1f - inset / s.height,
+            )
+        }
+    } else {
+        TransformOrigin(if (leftHanded) 0.375f else 0.625f, 0.571f)
+    }
     Box(Modifier.fillMaxSize().onGloballyPositioned { containerSize.value = it.size }) {
     Scaffold(
         floatingActionButtonPosition =
             if (leftHanded) FabPosition.Start else FabPosition.End,
         floatingActionButton = {
             AnimatedVisibility(
-                visible = !searchActive,
+                // Search mode = the pill is focused OR a query is still filtering.
+                // Until both let go the FAB stays away: tapping off the bar ends
+                // focus but never re-arms adding mid-search.
+                visible = !searchActive && !searching,
                 // Enter grows from the same pinned pivot as the exit (see below):
                 // with the default container-center pivot the button drifts while
                 // growing, which reads as a slight angle.
@@ -280,7 +334,7 @@ fun HomeScreen(
                     // search closes matches the pill's spring exactly.
                     spring(dampingRatio = 0.45f, stiffness = 300f),
                     initialScale = 0.8f,
-                    transformOrigin = TransformOrigin(if (leftHanded) 0.375f else 0.625f, 0.571f),
+                    transformOrigin = fabDialPivot,
                 ) + fadeIn(motion.fastEffectsSpec()),
                 // Close = pure shrink-out, mirroring the bar's + segment. The pivot
                 // is pinned to the painted button's center: the dial's layout box
@@ -290,9 +344,12 @@ fun HomeScreen(
                 // Fractions: button center at (0.625, 0.571) of the box.
                 exit = scaleOut(
                     motion.fastEffectsSpec(),
-                    transformOrigin = TransformOrigin(if (leftHanded) 0.375f else 0.625f, 0.571f),
+                    transformOrigin = fabDialPivot,
                 ),
             ) {
+                // Reports the dial's real layout box so the compact pivot above
+                // lands exactly on the 48 dp button's center.
+                Box(Modifier.onSizeChanged { dialBoxSize.value = it }) {
                 SpeedDialFab(
                     onNewGroup = onNewGroup,
                     onNewReminder = onAdd,
@@ -301,9 +358,18 @@ fun HomeScreen(
                     expanded = dialOpen,
                     onExpandedChange = { dialOpen = it },
                     // Inline: the slot stays (menu anchors unchanged) but paints nothing;
-                    // the bar's + segment is the visible control.
-                    buttonVisible = !inlineBar,
+                    // the bar's + segment is the visible control. Wide mode keeps the
+                    // FAB even in inline mode: its search circle is a separate control
+                    // and hosts no + segment, so hiding the FAB would leave no way to
+                    // add anything.
+                    buttonVisible = !inlineBar || wideMode,
+                    // Wide layouts use the compact 48 dp circle as the dial trigger
+                    // ONLY with the inline option on (matches the + segment the
+                    // phone inline bar shows). Classic keeps the 96 dp large FAB
+                    // everywhere (user m07669).
+                    compactButton = compactFab,
                 )
+                }
             }
         },
     ) { _ ->
@@ -541,9 +607,9 @@ fun HomeScreen(
                         onToggleCompleted = onToggleCompleted,
                         onToggleDeleted = onToggleDeleted,
                         onUndelete = onUndelete,
-                        onUncheck = onUncheck,
                         onEdit = onEdit,
                         onDelete = onDelete,
+                        onMove = onMove,
                     )
                 } else {
                     if (sectionList.isEmpty()) {
@@ -578,32 +644,36 @@ fun HomeScreen(
                         )
                     }
 
-                    item { SectionHeader("My Lists") }
-                    itemsIndexed(state.lists, key = { _, x -> "l-${x.id}" }) { index, l ->
-                        val rowRoot = remember { mutableStateOf(IntOffset.Zero) }
-                        Box(
-                            Modifier.onGloballyPositioned { c ->
-                                val o = c.localToRoot(Offset.Zero)
-                                rowRoot.value = IntOffset(o.x.roundToInt(), o.y.roundToInt())
-                            },
-                        ) {
-                            ListRow(
-                                list = l,
-                                position = index,
-                                sectionSize = state.lists.size,
-                                count = state.upcoming.count { it.listId == l.id },
-                                onClick = { onOpenList(l.id) },
-                                onLongPress = { p ->
-                                    val root = rowRoot.value
-                                    listMenu = ListMenuAnchor(
-                                        l,
-                                        IntOffset(
-                                            (root.x + p.x).roundToInt(),
-                                            (root.y + p.y).roundToInt(),
-                                        ),
-                                    )
+                    // Wide: the My Lists section lives permanently in the shell's
+                    // supporting pane instead of inside this feed.
+                    if (!wideMode) {
+                        item { SectionHeader("My Lists") }
+                        itemsIndexed(state.lists, key = { _, x -> "l-${x.id}" }) { index, l ->
+                            val rowRoot = remember { mutableStateOf(IntOffset.Zero) }
+                            Box(
+                                Modifier.onGloballyPositioned { c ->
+                                    val o = c.localToRoot(Offset.Zero)
+                                    rowRoot.value = IntOffset(o.x.roundToInt(), o.y.roundToInt())
                                 },
-                            )
+                            ) {
+                                ListRow(
+                                    list = l,
+                                    position = index,
+                                    sectionSize = state.lists.size,
+                                    count = state.upcoming.count { it.listId == l.id },
+                                    onClick = { onOpenList(l.id) },
+                                    onLongPress = { p ->
+                                        val root = rowRoot.value
+                                        listMenu = ListMenuAnchor(
+                                            l,
+                                            IntOffset(
+                                                (root.x + p.x).roundToInt(),
+                                                (root.y + p.y).roundToInt(),
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
 
@@ -617,24 +687,25 @@ fun HomeScreen(
                         onToggleDeleted = onToggleDeleted,
                         onUndelete = onUndelete,
                         deleted = state.deleted,
-                        onUncheck = onUncheck,
                         onEdit = onEdit,
                         onDelete = onDelete,
+                        onMove = onMove,
                     )
                 }
             }
 
-            // Tap anywhere outside the open speed dial: a transparent layer over the
+            // Tap anywhere outside the open speed dial: a TRANSPARENT layer over the
             // list but UNDER the search pill / inline bar (they compose later, so
             // they paint above it) and under the FAB slot. That keeps the search
             // icon's own two-beat close (activateSearch) intact — the tap never
             // lands on this layer when it hits the pill, so the menu's fold and the
             // pill's expansion stay one coordinated move instead of two races.
+            // No tint: users read the dim as a "tap here to close" spotlight and
+            // asked for it gone (m07902); only the click-catcher remains.
             if (dialOpen) {
                 Box(
                     Modifier
                         .matchParentSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.12f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -655,11 +726,17 @@ fun HomeScreen(
                         ),
                 )
             }
-            if (inlineBar) {
+            if (wideMode) {
+                // Wide: the bar is composed by the shell (RemindMeApp) above
+                // the pane — it never lands in this Box. Nothing to draw here.
+                // The FAB still fades out with the search (AnimatedVisibility
+                // above keys off the same hoisted searchActive).
+            } else if (inlineBar) {
                 InlineBottomBar(
                     query = state.query,
                     onQuery = onQuery,
                     active = searchActive,
+                    searching = searching,
                     onActivate = { activateSearch() },
                     searchFocus = searchFocus,
                     dialOpen = dialOpen,
@@ -805,6 +882,13 @@ private fun SearchPill(
     active: Boolean,
     onActivate: () -> Unit,
     focusRequester: FocusRequester,
+    /** False in the wide bar: skip the inner content-size spring (see Row below). */
+    morph: Boolean = true,
+    /** Wide collapsed circle: paint only the dead-centered magnifier — the label
+     *  has no room at 48 dp and a clipped glyph sliver shows at wider widths.
+     *  The 24 dp icon + 12+12 vertical padding keeps the pill exactly 48 dp
+     *  tall, so the 48 dp collapsed width lands it as a true circle. */
+    iconOnly: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val focusManager = LocalFocusManager.current
@@ -828,11 +912,29 @@ private fun SearchPill(
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
+        if (iconOnly) {
+            Box(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
         // Height grows smoothly when the query wraps to more lines.
         Row(
             modifier = Modifier
                 .padding(horizontal = 16.dp, vertical = 12.dp)
-                .animateContentSize(spring(dampingRatio = 0.55f, stiffness = 420f)),
+                .then(
+                    // The wide bar's OUTER width already animates; a second inner
+                    // size animation on top re-triggers mid-flight and visibly
+                    // bubbles (and the idle/active rows share one height anyway).
+                    if (morph) Modifier.animateContentSize(spring(dampingRatio = 0.55f, stiffness = 420f))
+                    else Modifier,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -862,6 +964,12 @@ private fun SearchPill(
                                     "Search",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    // The wide bar springs open from a 56 dp circle, so the
+                                    // field is briefly ~0 dp wide: unclamped, "Search" wraps
+                                    // glyph-by-glyph and balloons the pill's height mid-flight.
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
                                 )
                             }
                             inner()
@@ -886,6 +994,7 @@ private fun SearchPill(
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
         }
     }
 }
@@ -954,12 +1063,15 @@ private fun SubduedNote(text: String, start: Dp) {
  * tapping search expands it across the whole bar (the + scales away) and tapping the
  * + opens the same staggered speed dial, which still anchors above the now-invisible
  * FAB slot at the bar's edge. Left-handed mode swaps the two sides.
+ * While results are still filtering (query non-blank) the + segment stays away even
+ * if the pill collapsed — losing focus is not leaving search mode.
  */
 @Composable
 private fun InlineBottomBar(
     query: String,
     onQuery: (String) -> Unit,
     active: Boolean,
+    searching: Boolean,
     onActivate: () -> Unit,
     searchFocus: FocusRequester,
     dialOpen: Boolean,
@@ -974,7 +1086,7 @@ private fun InlineBottomBar(
     // its complement so the total stays 4 and both segments travel together
     // through the bounce. 0.35 damping = a clearly visible overshoot.
     val split = animateFloatAsState(
-        targetValue = if (active) 4f else 3f,
+        targetValue = if (active || searching) 4f else 3f,
         animationSpec = spring(dampingRatio = 0.45f, stiffness = 300f),
         label = "inlineWidthSplit",
     )
@@ -994,9 +1106,9 @@ private fun InlineBottomBar(
                 .weight(split.value),
             )
         }
-        val plus: @Composable RowScope.() -> Unit = {
+    val plus: @Composable RowScope.() -> Unit = {
             AnimatedVisibility(
-                visible = !active,
+                visible = !active && !searching,
                 // Not a 0→1 grow: the segment blooms in place (0.8→1) so its motion
                 // runs INSIDE the pill's width spring instead of trailing it — the
                 // same "already there, just scaling" read the large FAB's reveal has,
@@ -1074,4 +1186,68 @@ internal fun AddSegment(
             )
         }
     }
+}
+
+/**
+ * Wide-layout search control: idle it is a 56 dp circle parked beside the FAB;
+ * activating springs it sideways toward the middle, growing to maxWidth (half
+ * the window). Composed at SHELL level by RemindMeApp so an expanded bar paints
+ * over the pane's empty lower band and its width settles against the FULL
+ * window (no content-area clamp). The field itself is the classic [SearchPill]
+ * — same colors, clear button, focus and scale behaviour.
+ */
+@Composable
+internal fun WideSearchBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    active: Boolean,
+    onActivate: () -> Unit,
+    focusRequester: FocusRequester,
+    expanded: Boolean,
+    maxWidth: Dp,
+    leftHanded: Boolean,
+    /** True when the wide home FAB is the compact 48 dp circle (inline on);
+     *  false = the 96 dp large FAB. Collapsed clearance rides on this. */
+    compactFab: Boolean = true,
+    modifier: Modifier = Modifier,
+) {
+    // Pad on the anchored side: collapsed it clears the dial button — gaps
+    // halved per user m07871. Measured on the tablet: the compact 48 dp circle's
+    // exposed left edge sits 78.5 dp from the screen edge (its 16 dp slot plus
+    // the menu's own inset), the large FAB's at 112 dp — old clearances of 96
+    // and 124 left 17.5 and 12 dp gaps; half = ~9 and 6, so 87 and 118.
+    // Expanded it becomes half the free
+    // space ((window - maxWidth) / 2 = maxWidth / 2, since maxWidth is half the
+    // window), landing pad + bar + pad dead-center. Critically damped: the
+    // bar glides to the middle and stops, no bounce past center.
+    val clearance by animateDpAsState(
+        targetValue = if (expanded) maxWidth / 2 else if (compactFab) 87.dp else 118.dp,
+        animationSpec = spring(dampingRatio = 1f, stiffness = 300f),
+        label = "wideSearchClearance",
+    )
+    val width by animateDpAsState(
+        // Collapsed = 48 dp square (the pill's own content height): the 56 dp
+        // width read as a slight ellipse, user m07792.
+        targetValue = if (expanded) maxWidth else 48.dp,
+        // Critically damped so the bar travels to the middle and settles in one
+        // smooth glide (matches wideSearchClearance above).
+        animationSpec = spring(dampingRatio = 1f, stiffness = 300f),
+        label = "wideSearchWidth",
+    )
+    SearchPill(
+        query = query,
+        onQuery = onQuery,
+        active = active,
+        onActivate = onActivate,
+        focusRequester = focusRequester,
+        morph = false,
+        iconOnly = !active,
+        modifier = modifier
+            .padding(
+                start = if (leftHanded) clearance else 16.dp,
+                end = if (leftHanded) 16.dp else clearance,
+                bottom = 16.dp,
+            )
+            .width(width),
+    )
 }

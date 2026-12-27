@@ -34,19 +34,32 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
 /**
+ * What the tick on a row's checkbox means: a plain completion ([Complete]), or a
+ * Completed row moving to Deleted ([MoveToDeleted]) — the same filled square the
+ * Deleted section's checkbox draws, so the gesture reads as "this row moves".
+ */
+enum class RowCheckState { Complete, MoveToDeleted }
+
+/**
  * Expressive checkbox: a big rounded box that springs into a filled circle while the
  * checkmark strokes itself in, with a bounce on every toggle. Keeps [Role.Checkbox]
  * semantics so accessibility is unchanged from the stock [androidx.compose.material3.Checkbox].
  */
 @Composable
-fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+fun RoundCheckbox(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    state: RowCheckState = RowCheckState.Complete,
+) {
     val progress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.4f, stiffness = 800f),
         label = "checkbox-check-draw",
     )
     val corner by animateDpAsState(
-        targetValue = if (checked) 14.dp else 8.dp,
+        targetValue = if (!checked) 8.dp
+        else if (state == RowCheckState.MoveToDeleted) 6.dp
+        else 14.dp,
         animationSpec = spring(dampingRatio = 0.4f, stiffness = 800f),
         label = "checkbox-corner-morph",
     )
@@ -106,7 +119,9 @@ fun RoundCheckbox(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
                     val strokeW = size.width * 0.09f
                     onDrawWithContent {
                         drawContent()
-                        if (progress > 0f) {
+                        // The move-to-Deleted tick draws no checkmark: its filled square IS
+                        // the mark (the Deleted section's own check is exactly that shape).
+                        if (progress > 0f && state != RowCheckState.MoveToDeleted) {
                             drawPath(
                                 path = path,
                                 color = checkColor,

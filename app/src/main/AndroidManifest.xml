@@ -103,6 +103,17 @@
                 android:resource="@xml/reminder_widget_info" />
         </receiver>
 
+        <!-- Per-instance widget settings, opened by the launcher right after placement. -->
+        <activity
+            android:name=".widget.WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.RemindMe">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!--
           Fallback only: declares ownership of the com.material.reminder.calendar account type
           so the app can provision a local calendar when the DEVICE has none (fresh emulator,

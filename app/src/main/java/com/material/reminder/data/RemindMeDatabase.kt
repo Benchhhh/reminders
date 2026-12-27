@@ -8,7 +8,7 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [Reminder::class, ReminderList::class], version = 15, exportSchema = true)
+@Database(entities = [Reminder::class, ReminderList::class], version = 16, exportSchema = true)
 @TypeConverters(Converters::class)
 abstract class RemindMeDatabase : RoomDatabase() {
 
@@ -201,6 +201,26 @@ abstract class RemindMeDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v15 -> v16: completed rows carry a `deletedAt` stamp from creation on, so
+         * "Completed" is the single completion list and every tick is undoable.
+         *
+         * The backfill covers the window before the stamp existed, when a row's
+         * `deletedAt` stayed NULL while it sat in Deleted: those tombstones are the
+         * only rows `done = 1 AND deletedAt IS NULL` that are NOT true completions
+         * (a soft delete of an un-done row never sets done; a repeat tick stamps
+         * deletedAt in the same transaction that flips done). They get the stamp so
+         * the v16 read rules classify every row correctly.
+         */
+        internal val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE reminders SET deletedAt = completedAt " +
+                        "WHERE done = 1 AND deletedAt IS NULL AND completedAt IS NOT NULL",
+                )
+            }
+        }
+
         @Volatile
         private var instance: RemindMeDatabase? = null
 
@@ -216,7 +236,7 @@ abstract class RemindMeDatabase : RoomDatabase() {
                     .addMigrations(
                         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                         MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
+                        MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
                     )
                     .build()
                     .also { instance = it }

@@ -45,8 +45,8 @@ android {
         applicationId = "com.material.reminder"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.8.0"
+        versionCode = 26
+        versionName = "0.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -96,6 +96,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.glance.appwidget)
+    implementation(libs.androidx.glance.material3)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)

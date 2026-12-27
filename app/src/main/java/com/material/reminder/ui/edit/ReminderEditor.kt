@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
@@ -115,6 +116,10 @@ fun ReminderEditor(
     onDismiss: () -> Unit,
     onSave: (Reminder) -> Unit,
     onCreateList: (name: String, colorIndex: Int, onCreated: (Long) -> Unit) -> Unit,
+    /** True inside the wide side sheet: the form fills the whole sheet instead
+     *  of 70% (the sheet already spans the content area), and window insets are
+     *  padded here because there is no sheet chrome consuming them. */
+    wide: Boolean = false,
 ) {
     // A stored localTime of 0 is the "nothing picked" sentinel (unscheduled reminder).
     val initialWall: LocalDateTime? = original?.takeIf { it.localTime > 0L }?.let { NextTrigger.wallClock(it) }
@@ -267,7 +272,11 @@ fun ReminderEditor(
             .imePadding()
             // ~70% of the screen: the handle and form sit high enough to show every
             // field, but the dimmed home stays visible above the sheet.
-            .fillMaxHeight(0.7f)
+            // In the wide side sheet the container IS the content area, so fill it
+            // fully — at 0.7 the Date/Time/Repeat/Ends/List pills fell below the
+            // visible column — and clear the status bar here (no sheet insets).
+            .then(if (wide) Modifier.safeDrawingPadding() else Modifier)
+            .fillMaxHeight(if (wide) 1f else 0.7f)
             .verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),

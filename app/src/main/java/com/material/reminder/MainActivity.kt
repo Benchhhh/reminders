@@ -10,12 +10,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import com.material.reminder.widget.ReminderWidgetReceiver
 import com.material.reminder.notifications.Notifier
 import com.material.reminder.ui.AppBackNavigationOwner
 import com.material.reminder.ui.OpenReminder
 import com.material.reminder.ui.RemindMeApp
 import com.material.reminder.ui.RemindMeTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -28,6 +33,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         parseOpenIntent(intent)
+        // Publish live Glance previews of the widget into the launcher's picker (API 35+).
+        if (Build.VERSION.SDK_INT >= 35) {
+            CoroutineScope(Dispatchers.Main.immediate).launch {
+                runCatching { GlanceAppWidgetManager(this@MainActivity).setWidgetPreviews(ReminderWidgetReceiver::class) }
+            }
+        }
         // On Android 16+ a plain OnBackInvokedCallback makes the SYSTEM animate the back gesture
         // (task window shrinks over the launcher = the black background we saw) and delivers only
         // a terminal onBackInvoked. Provide our own NavigationEventDispatcherOwner whose input

@@ -18,14 +18,21 @@ interface ReminderDao {
     fun observeUpcoming(): Flow<List<Reminder>>
 
     @Query(
-        "SELECT * FROM reminders WHERE done = 1 AND deletedAt IS NULL " +
+        // v16 true completions carry deletedAt = completedAt (complete()/migration
+        // backfill); only rows actually moved to Deleted (a distinct stamp) leave
+        // the Completed feed.
+        "SELECT * FROM reminders WHERE done = 1 " +
+            "AND (deletedAt IS NULL OR deletedAt = completedAt) " +
             "ORDER BY COALESCE(spawnedFrom, id) DESC, id DESC"
     )
     fun observeCompleted(): Flow<List<Reminder>>
 
     /** Recently deleted first; the Deleted section is a bounded "recent" view. */
     @Query(
+        // Disjoint from Completed: true completions (deletedAt = completedAt) stay
+        // in Completed; only active deletes and rows moved out of Completed land here.
         "SELECT * FROM reminders WHERE deletedAt IS NOT NULL " +
+            "AND (done = 0 OR completedAt IS NULL OR deletedAt != completedAt) " +
             "ORDER BY deletedAt DESC LIMIT :limit"
     )
     fun observeDeleted(limit: Int): Flow<List<Reminder>>
@@ -37,6 +44,34 @@ interface ReminderDao {
             "ORDER BY nextTriggerAt ASC LIMIT :limit"
     )
     suspend fun upcoming(limit: Int): List<Reminder>
+
+    // Widget snapshot variants: one-shot reads for the widget's initial composition;
+    // the Flow variants below drive live repaints inside a running session.
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND mirrorOf IS NULL AND deletedAt IS NULL " +
+            "ORDER BY nextTriggerAt IS NULL, nextTriggerAt ASC"
+    )
+    suspend fun activeAll(): List<Reminder>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND listId = :listId " +
+            "AND mirrorOf IS NULL AND deletedAt IS NULL " +
+            "ORDER BY nextTriggerAt IS NULL, nextTriggerAt ASC"
+    )
+    suspend fun activeInList(listId: Long): List<Reminder>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND mirrorOf IS NULL AND deletedAt IS NULL " +
+            "ORDER BY nextTriggerAt IS NULL, nextTriggerAt ASC"
+    )
+    fun observeActiveAll(): Flow<List<Reminder>>
+
+    @Query(
+        "SELECT * FROM reminders WHERE done = 0 AND listId = :listId " +
+            "AND mirrorOf IS NULL AND deletedAt IS NULL " +
+            "ORDER BY nextTriggerAt IS NULL, nextTriggerAt ASC"
+    )
+    fun observeActiveInList(listId: Long): Flow<List<Reminder>>
 
     @Query("SELECT * FROM reminders WHERE id = :id")
     suspend fun byId(id: Long): Reminder?
@@ -85,12 +120,14 @@ interface ReminderDao {
 
     @Query(
         "SELECT * FROM reminders WHERE done = 1 AND completedAt IS NOT NULL " +
-            "AND completedAt <= :cutoff AND deletedAt IS NULL"
+            "AND completedAt <= :cutoff " +
+            "AND (deletedAt IS NULL OR deletedAt = completedAt)"
     )
     suspend fun expiredCompleted(cutoff: Long): List<Reminder>
 
     @Query(
-        "SELECT * FROM reminders WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff"
+        "SELECT * FROM reminders WHERE deletedAt IS NOT NULL AND deletedAt <= :cutoff " +
+            "AND (done = 0 OR completedAt IS NULL OR deletedAt != completedAt)"
     )
     suspend fun expiredDeleted(cutoff: Long): List<Reminder>
 }

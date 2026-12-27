@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Night variant so the WINDOW background follows the system dark setting too;
+     without this, Compose pages render the dark M3 palette on a light platform
+     window background (visible on pages that paint no background of their own,
+     e.g. the widget settings screen). -->
+<resources>
+    <style name="Theme.RemindMe" parent="android:Theme.Material.NoActionBar" />
+</resources>

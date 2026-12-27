@@ -48,6 +48,7 @@ import com.material.reminder.data.RepeatPreset
 import com.material.reminder.data.tagList
 import com.material.reminder.domain.NextTrigger
 import com.material.reminder.ui.ListDot
+import com.material.reminder.ui.RowCheckState
 import com.material.reminder.ui.RoundCheckbox
 import com.material.reminder.ui.repeatSuffix
 import java.time.Instant
@@ -120,7 +121,7 @@ private fun absScheduleWall(wall: LocalDateTime): String = ABS_SCHEDULE.format(w
  * 6-day cutoff mirrors where DateUtils itself stops being relative.) Year is
  * appended only across a year boundary.
  */
-private fun relWithWeekday(at: Long, now: Long): String {
+internal fun relWithWeekday(at: Long, now: Long): String {
     if (abs(at - now) < 6L * 24 * 60 * 60 * 1000) {
         return DateUtils.getRelativeTimeSpanString(at, now, DateUtils.MINUTE_IN_MILLIS).toString()
     }
@@ -167,6 +168,11 @@ fun ReminderRow(
      *  supporting line says when it was deleted instead of when it was due. */
     deleted: Boolean = false,
     onUndelete: () -> Unit = {},
+    /** What the leading checkbox's tick means on this row (see [RowCheckState]):
+     *  Completed-section rows pass MoveToDeleted, their tick drawing the filled
+     *  square the Deleted section's checkbox shows, and the trailing icon becomes
+     *  the archive box. Null (the default) keeps the plain completion row. */
+    checkState: RowCheckState = RowCheckState.Complete,
     onComplete: () -> Unit,
     onUncheck: () -> Unit,
     onEdit: () -> Unit,
@@ -265,6 +271,7 @@ fun ReminderRow(
                     onCheckedChange = {
                         if (deleted) onUndelete() else if (checked) onUncheck() else onComplete()
                     },
+                    state = checkState,
                 )
             },
             overlineContent =
@@ -320,6 +327,14 @@ fun ReminderRow(
                         // Refresh glyph: the core icon set (no extended dependency)
                         // has no restore arrow; the circular refresh reads the same.
                         Icon(Icons.Rounded.Refresh, contentDescription = "Restore")
+                    }
+                } else if (checkState == RowCheckState.MoveToDeleted) {
+                    // Completed rows: the trailing icon mirrors what the tick does —
+                    // the trash says "this goes to Deleted", and the tap is the same
+                    // move the checkbox previews. (Core icon set only — no extended
+                    // dependency, same rule as the Refresh glyph above.)
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Move to Deleted")
                     }
                 } else {
                     IconButton(onClick = onDelete) {
